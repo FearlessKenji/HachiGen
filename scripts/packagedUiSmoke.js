@@ -14,6 +14,7 @@ const executableCandidates = [
 const executablePath = executableCandidates.find(candidate => fs.existsSync(candidate));
 const timeoutMs = Number(process.env.HACHIGEN_UI_SMOKE_TIMEOUT_MS) || 30000;
 const resultPath = path.join(os.tmpdir(), `hachigen-ui-smoke-${process.pid}.json`);
+const artifactsRoot = path.join(projectRoot, "artifacts");
 
 if (!executablePath) {
 	console.error("Packaged UI smoke test could not find HachiGen.exe.");
@@ -26,6 +27,21 @@ const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), "hachigen-ui-smoke-pr
 function cleanup() {
 	fs.rmSync(resultPath, { force: true });
 	fs.rmSync(userDataPath, { force: true, maxRetries: 5, recursive: true, retryDelay: 100 });
+}
+
+function preserveFailure(stage, details = {}) {
+	fs.mkdirSync(artifactsRoot, { recursive: true });
+	const result = fs.existsSync(resultPath) ? fs.readFileSync(resultPath, "utf8") : "";
+	const report = [
+		`stage: ${stage}`,
+		`executable: ${executablePath || "unknown"}`,
+		`timeoutMs: ${timeoutMs}`,
+		`result: ${result || "unavailable"}`,
+		`details: ${JSON.stringify(details, null, "\t")}`,
+		"output:",
+		output,
+	].join("\n");
+	fs.writeFileSync(path.join(artifactsRoot, "packaged-ui-smoke.txt"), `${report}\n`, "utf8");
 }
 
 // Apply these before Electron initializes Chromium so release verification is
@@ -52,6 +68,7 @@ const timeout = setTimeout(() => {
 	child.kill("SIGKILL");
 	console.error(`Packaged UI smoke test timed out after ${timeoutMs} ms.`);
 	console.error(output.trim());
+	preserveFailure("timeout", { timeoutMs });
 	cleanup();
 	process.exit(1);
 }, timeoutMs);
@@ -72,6 +89,7 @@ child.on("error", error => {
 	finished = true;
 	clearTimeout(timeout);
 	console.error(`Packaged UI smoke test failed to launch: ${error.message}`);
+	preserveFailure("launch-error", { message: error.message });
 	cleanup();
 	process.exit(1);
 });
@@ -87,6 +105,7 @@ child.on("close", code => {
 	if (code !== 0) {
 		console.error(`Packaged UI smoke test exited with code ${code}.`);
 		console.error(output.trim());
+		preserveFailure("process-exit", { code });
 		cleanup();
 		process.exit(code || 1);
 	}
@@ -94,6 +113,7 @@ child.on("close", code => {
 	if (!result?.ok) {
 		console.error("Packaged UI smoke exited without completing renderer workflow checks.");
 		console.error(result?.failures?.join("; ") || output.trim());
+		preserveFailure("renderer-check", { failures: result?.failures || [] });
 		cleanup();
 		process.exit(1);
 	}

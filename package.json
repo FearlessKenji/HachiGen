@@ -10,9 +10,13 @@
   "private": true,
   "main": "main.js",
   "type": "commonjs",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "packageManager": "npm@10.9.2",
   "scripts": {
     "start": "electron .",
-    "check": "node --check main.js && node --check preload.js && node --check src/shell.js && node --check src/hachigenLogger.js && node --check src/configuration.js && node --check src/botRegistry.js && node --check src/manager.js && node --check src/database-worker.js && node --check src/sqlite-viewer-worker.js && node --check renderer/app.js",
+    "check": "node scripts/checkSyntax.js",
     "dist": "electron-builder --win --publish=never && node scripts/copyRootInstaller.js",
     "dist:installer": "electron-builder --win nsis --publish=never && node scripts/copyRootInstaller.js",
     "dist:portable": "electron-builder --win portable --publish=never",
@@ -24,7 +28,7 @@
   "devDependencies": {
     "@eslint/js": "^9.39.4",
     "electron": "^42.4.1",
-    "electron-builder": "^26.15.3",
+    "electron-builder": "^26.18.0",
     "eslint": "^9.39.4"
   },
   "build": {
@@ -97,10 +101,11 @@
   },
   "homepage": "https://github.com/FearlessKenji/HachiGen#readme",
   "dependencies": {
-    "yaml": "^2.8.1"
+    "yaml": "^2.9.1"
   },
   "overrides": {
-    "minimatch@9": "11.0.5",
-    "minimatch@10": "11.0.5"
+    "minimatch@9": "11.0.10",
+    "minimatch@10": "11.0.10",
+    "tar": "8.1.2"
   }
 }

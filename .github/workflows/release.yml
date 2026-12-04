@@ -14,7 +14,9 @@ on:
         type: string
 
 permissions:
+  attestations: write
   contents: write
+  id-token: write
 
 jobs:
   build-hachigen:
@@ -129,6 +131,22 @@ jobs:
         if: steps.release.outputs.should_release == 'true'
         run: npm run smoke
 
+      - name: Detect Windows signing credentials
+        id: signing
+        if: steps.release.outputs.should_release == 'true'
+        shell: pwsh
+        env:
+          CSC_LINK: ${{ secrets.HACHIGEN_WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.HACHIGEN_WIN_CSC_KEY_PASSWORD }}
+        run: |
+          $configured = [bool]($env:CSC_LINK -and $env:CSC_KEY_PASSWORD)
+          "configured=$($configured.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if ($configured) {
+            Write-Host "Windows Authenticode signing is configured."
+          } else {
+            Write-Warning "Building an unsigned release. GitHub provenance and SHA-256 checksums will remain available."
+          }
+
       - name: Build HachiGen
         if: steps.release.outputs.should_release == 'true'
         env:
@@ -139,6 +157,22 @@ jobs:
       - name: Run packaged UI smoke test
         if: steps.release.outputs.should_release == 'true'
         run: npm run smoke:packaged-ui
+
+      - name: Upload release smoke diagnostics
+        if: failure() && steps.release.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-smoke-diagnostics
+          path: artifacts/
+          if-no-files-found: ignore
+
+      - name: Attest release artifact provenance
+        if: steps.release.outputs.should_release == 'true'
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            dist/HachiGen-Setup-${{ steps.release.outputs.release_version }}.exe
+            dist/HachiGen.exe
 
       - name: Generate release checksums
         if: steps.release.outputs.should_release == 'true'
@@ -167,6 +201,21 @@ jobs:
           $lines | Set-Content -Path $checksumPath -Encoding ascii
           Get-Content $checksumPath
 
+      - name: Record release verification status
+        if: steps.release.outputs.should_release == 'true'
+        shell: pwsh
+        env:
+          SIGNED: ${{ steps.signing.outputs.configured }}
+        run: |
+          $authenticode = if ($env:SIGNED -eq "true") { "Signed with Windows Authenticode." } else { "Unsigned; verify the GitHub artifact attestation and SHA256SUMS.txt." }
+          @(
+            "HachiGen release verification",
+            "",
+            $authenticode,
+            "Artifact attestations: https://github.com/FearlessKenji/HachiGen/attestations",
+            "Checksums: SHA256SUMS.txt"
+          ) | Set-Content -Path "dist/BUILD-VERIFICATION.txt" -Encoding utf8
+
       - name: Create HachiGen release tag
         if: steps.release.outputs.should_release == 'true' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
         shell: pwsh
@@ -191,7 +240,8 @@ jobs:
           $assets = @(
             "dist/HachiGen-Setup-$env:RELEASE_VERSION.exe",
             "dist/HachiGen.exe",
-            "dist/SHA256SUMS.txt"
+            "dist/SHA256SUMS.txt",
+            "dist/BUILD-VERIFICATION.txt"
           )
 
           if (-not $tag) {

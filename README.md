@@ -4,9 +4,9 @@ HachiGen is the desktop manager for [Hachi](https://github.com/FearlessKenji/Hac
 
 HachiGen is split from the Hachi bot repository so manager updates can ship independently from bot releases.
 
-## Install From A Clone
+## Install
 
-Run the installer in the repository root:
+Download the latest installer from [HachiGen Releases](https://github.com/FearlessKenji/HachiGen/releases):
 
 ```text
 HachiGen-Setup-X.X.X.exe
@@ -15,6 +15,7 @@ HachiGen-Setup-X.X.X.exe
 It is a standard Windows install wizard. It installs per user by default under AppData, lets you choose another install folder, and offers the desktop shortcut option.
 
 The installer creates an app folder that includes `HachiGen.exe` and `Uninstall HachiGen.exe`.
+Generated installers are not committed to the repository. Run the release build described below to create one locally.
 
 ## What It Manages
 
@@ -36,6 +37,8 @@ Hachi remains the only bot type bundled with HachiGen. See [Bot profiles](docs/b
 
 External deployments are linked to their repositories by the definition's expected Git URL, branch, ecosystem file, paths, and command adapters. HachiGen verifies that identity before registering a deployment and runs only capabilities approved when the definition was installed.
 
+The application and module boundaries are documented in [Architecture](docs/architecture.md).
+
 ## Development
 
 HachiGen expects a sibling Hachi checkout during local development:
@@ -45,6 +48,8 @@ GitHub/
   Hachi/
   HachiGen/
 ```
+
+Development requires Node.js 22.5 or newer and npm 10.9.2, which match the package engine metadata.
 
 Run from this repository:
 
@@ -71,7 +76,7 @@ The release build creates:
 
 For one-off builds, use `npm run dist:installer` or `npm run dist:portable`.
 
-Release builds are unsigned by default. If a maintainer chooses to sign artifacts in GitHub Actions, add `HACHIGEN_WIN_CSC_LINK` and `HACHIGEN_WIN_CSC_KEY_PASSWORD` repository secrets; they are passed to electron-builder as `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD`.
+Windows Authenticode signing is optional. If a certificate is available later, configure `HACHIGEN_WIN_CSC_LINK` and `HACHIGEN_WIN_CSC_KEY_PASSWORD`; they are passed to electron-builder as `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD`. Unsigned releases remain supported and include GitHub build-provenance attestations plus published SHA-256 checksums.
 
 ## Release Track
 

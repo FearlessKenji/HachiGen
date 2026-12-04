@@ -45,6 +45,7 @@ module.exports = [
 		ignores: [
 			"dist/**",
 			"node_modules/**",
+			"src/scripts/**",
 		],
 	},
 

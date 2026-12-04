@@ -136,6 +136,18 @@ function duplicateValues(values) {
 function readSource(...parts) {
 	return fs.readFileSync(resolveProject(...parts), "utf8");
 }
+function readRendererSource() {
+	return [
+		readSource("renderer", "icons.js"),
+		readSource("renderer", "ui-helpers.js"),
+		readSource("renderer", "modal-ui.js"),
+		readSource("renderer", "database-actions.js"),
+		readSource("renderer", "testing-actions.js"),
+		readSource("renderer", "diagnostics-actions.js"),
+		readSource("renderer", "updates-actions.js"),
+		readSource("renderer", "app.js"),
+	].join("\n");
+}
 function workflowJobBlock(workflowSource, jobName) {
 	const lines = String(workflowSource || "").split(/\r?\n/u);
 	const header = `  ${jobName}:`;
@@ -170,7 +182,9 @@ function validatePackageMetadata() {
 	assert(rootPackage?.version === pkg.version, "package-lock root package version does not match package.json.");
 	assert(pkg.author?.name === "FearlessKenji", "package.json author should identify the HachiGen publisher.");
 	assert(pkg.license === "MIT", "package.json should declare the repository license.");
-	assert(pkg.scripts?.check?.includes("node --check main.js"), "package.json is missing the check script.");
+	assert(pkg.engines?.node === ">=22.5.0", "package.json should declare the Node version required by node:sqlite.");
+	assert(pkg.packageManager === "npm@10.9.2", "package.json should pin the npm package manager version.");
+	assert(pkg.scripts?.check === "node scripts/checkSyntax.js", "package.json should validate all JavaScript with the syntax scanner.");
 	assert(pkg.scripts?.lint === "eslint . --config config/eslint.config.js", "package.json is missing the lint script.");
 	assert(pkg.scripts?.smoke === "node scripts/smokeTest.js", "package.json is missing the smoke script.");
 	assert(pkg.scripts?.["smoke:packaged-ui"] === "node scripts/packagedUiSmoke.js", "package.json is missing the packaged UI smoke script.");
@@ -193,7 +207,12 @@ function validatePackageMetadata() {
 	assert(windowsTargets.includes("nsis") && windowsTargets.includes("portable"), "Windows build should include installer and portable targets.");
 	assert(pkg.repository?.url?.includes("FearlessKenji/HachiGen"), "package metadata should point at the HachiGen repo.");
 	assert(!fs.existsSync(path.join(projectRoot, "Build-Installer.ps1")), "Repository root should not contain a PowerShell installer helper.");
-	assert(readSource("README.md").includes("HachiGen-Setup-X.X.X.exe") && readSource("README.md").includes("Uninstall HachiGen.exe"), "README should point cloned users to the root installer and installed uninstaller.");
+	assert(
+		readSource("README.md").includes("HachiGen Releases") &&
+			readSource("README.md").includes("HachiGen-Setup-X.X.X.exe") &&
+			readSource("README.md").includes("Uninstall HachiGen.exe"),
+		"README should point users to release installers and describe the installed uninstaller.",
+	);
 	for (const packageName of Object.keys(pkg.devDependencies || {})) {
 		assert(lock.packages?.[`node_modules/${packageName}`], `package-lock.json is missing node_modules/${packageName}.`);
 	}
@@ -201,11 +220,20 @@ function validatePackageMetadata() {
 
 function validateProjectFiles() {
 	const requiredFiles = [
-		"CHANGELOG.md", "README.md", ".github/workflows/ci.yml", ".github/workflows/release.yml",
+		"CHANGELOG.md", "README.md", ".github/workflows/ci.yml", ".github/workflows/release.yml", "docs/architecture.md",
 		"config/eslint.config.js", "docs/bot-definitions.md", "docs/patch-notes.md", "icon.ico", "main.js", "package-lock.json",
 		"package.json", "preload.js", "renderer/app.js", "renderer/assets/KenjiBotProfile.svg",
-		"renderer/index.html", "renderer/styles.css", "scripts/copyRootInstaller.js", "scripts/packagedUiSmoke.js", "scripts/smokeTest.js",
-		"src/botRegistry.js", "src/configuration.js", "src/database-worker.js", "src/hachigenLogger.js", "src/manager.js", "src/shell.js", "src/sqlite-viewer-worker.js",
+		"renderer/database-actions.js", "renderer/diagnostics-actions.js", "renderer/icons.js", "renderer/index.html",
+		"renderer/modal-ui.js", "renderer/styles.css", "renderer/testing-actions.js", "renderer/ui-helpers.js",
+		"renderer/updates-actions.js",
+		"scripts/checkSyntax.js", "scripts/copyRootInstaller.js", "scripts/packagedUiSmoke.js", "scripts/smokeTest.js",
+		"src/botRegistry.js", "src/configuration.js", "src/contracts.js", "src/database-worker.js", "src/filesystem.js", "src/hachigenLogger.js",
+		"src/manager.js", "src/operation-lock.js", "src/remote.js", "src/runtime-archive.js", "src/script-assets.js",
+		"src/scripts/database-backup-rotation.js", "src/scripts/database-cipher-verification.js",
+		"src/scripts/database-encryption-conversion.js", "src/scripts/database-key-rotation.js",
+		"src/scripts/database-transfer-transform.js", "src/scripts/remote-database-protection.js",
+		"src/scripts/remote-runtime-archive.js", "src/scripts/remote-runtime-transfer-rollback.js",
+		"src/scripts/remote-secrets-key-archive.js", "src/shell.js", "src/sqlite-viewer-worker.js",
 	];
 	for (const file of requiredFiles) {
 		assert(fs.existsSync(resolveProject(file)), `Missing required project file: ${file}.`);
@@ -232,18 +260,35 @@ function validateStandaloneWiring() {
 		"Release workflow should build and upload installer and portable assets.",
 	);
 	assert(workflow.includes("npm run smoke:packaged-ui"), "Release workflow should launch the packaged UI before uploading assets.");
+	assert(
+		workflow.includes("Detect Windows signing credentials") &&
+			workflow.includes("Building an unsigned release") &&
+			workflow.includes("Attest release artifact provenance") &&
+			workflow.includes("dist/BUILD-VERIFICATION.txt"),
+		"Release workflow should support unsigned builds while publishing provenance and verification status.",
+	);
+	assert(workflow.includes("Upload release smoke diagnostics"), "Release workflow should retain packaged-smoke diagnostics on failure.");
 	assert(workflow.includes("Get-FileHash") && workflow.includes("dist/SHA256SUMS.txt"), "Release workflow should publish SHA-256 checksums.");
 	assert(workflow.includes("HACHIGEN_WIN_CSC_LINK") && workflow.includes("WIN_CSC_LINK"), "Release workflow should pass optional Windows signing secrets.");
 	assert(workflow.includes("--latest"), "Standalone HachiGen releases should mark the newest HachiGen release as latest.");
 	const ciCheckJob = workflowJobBlock(ci, "check");
 	const ciLintJob = workflowJobBlock(ci, "lint");
 	const ciSmokeJob = workflowJobBlock(ci, "smoke");
+	const ciWindowsJob = workflowJobBlock(ci, "windows-package");
 	assert(ciCheckJob.includes("name: check") && ciCheckJob.includes("npm run check"), "CI workflow should run check in its own job.");
 	assert(ciLintJob.includes("name: lint") && ciLintJob.includes("npm run lint"), "CI workflow should run lint in its own job.");
 	assert(ciSmokeJob.includes("name: smoke") && ciSmokeJob.includes("npm run smoke"), "CI workflow should run smoke in its own job.");
 	assert(!ciCheckJob.includes("npm run lint") && !ciCheckJob.includes("npm run smoke"), "CI check job should not run lint or smoke.");
 	assert(!ciLintJob.includes("npm run check") && !ciLintJob.includes("npm run smoke"), "CI lint job should not run check or smoke.");
 	assert(!ciSmokeJob.includes("npm run check") && !ciSmokeJob.includes("npm run lint"), "CI smoke job should not run check or lint.");
+	assert(
+		ciWindowsJob.includes("runs-on: windows-latest") &&
+			ciWindowsJob.includes("npm run dist:portable") &&
+			ciWindowsJob.includes("npm run smoke:packaged-ui") &&
+			ciWindowsJob.includes("Upload Windows smoke diagnostics") &&
+			ciWindowsJob.includes("HACHIGEN_TEST_PROCESS_TREE: \"1\""),
+		"CI should build and launch the packaged Windows app before merge.",
+	);
 	assert(ci.includes("npm audit --audit-level=moderate"), "CI workflow should include dependency audit.");
 	assert(readSource("CHANGELOG.md").includes(`## v${version}`), "CHANGELOG.md should include the current release entry.");
 	assert(readSource("docs", "patch-notes.md").includes(`# v${version}`), "docs/patch-notes.md should include the current release entry.");
@@ -253,15 +298,44 @@ function validateRendererAndMenuWiring() {
 	const mainSource = readSource("main.js");
 	const preloadSource = readSource("preload.js");
 	const rendererSource = readSource("renderer", "app.js");
+	const rendererModules = readRendererSource();
 	const styleSource = readSource("renderer", "styles.css");
 	const indexSource = readSource("renderer", "index.html");
 	const stylesSource = readSource("renderer", "styles.css");
 	const managerSource = readSource("src", "manager.js");
+	const runtimeArchiveSource = readSource("src", "runtime-archive.js");
 	const { HachiManager } = requireFresh("src", "manager.js");
 	assert(rendererSource.includes("function refreshCurrentDatabaseViewer()"), "Renderer is missing the database viewer refresh helper.");
 	assert(/if \(action === "apply-sanitize"\)[\s\S]*refreshCurrentDatabaseViewer\(\);/u.test(rendererSource), "Sanitation cleanup should refresh the database viewer cache.");
 	assert(/const result = await runAction\("Restore database"[\s\S]*refreshCurrentDatabaseViewer\(\);/u.test(rendererSource), "Database restore should refresh the database viewer cache.");
 	assert(mainSource.includes("Menu.setApplicationMenu(buildApplicationMenu())"), "HachiGen should install a custom application menu.");
+	assert(
+		mainSource.includes("setPermissionCheckHandler(() => false)") &&
+			mainSource.includes("setPermissionRequestHandler"),
+		"Electron sessions should deny unneeded renderer permissions.",
+	);
+	const rendererScriptOrder = [
+		"icons.js",
+		"ui-helpers.js",
+		"modal-ui.js",
+		"database-actions.js",
+		"testing-actions.js",
+		"diagnostics-actions.js",
+		"updates-actions.js",
+		"app.js",
+	]
+		.map(fileName => indexSource.indexOf(`<script src="${fileName}"></script>`));
+	assert(
+		rendererScriptOrder.every(index => index >= 0) &&
+			rendererScriptOrder.every((index, position) => position === 0 || index > rendererScriptOrder[position - 1]),
+		"Renderer modules should load in dependency order before app.js.",
+	);
+	assert(
+		managerSource.includes('require("./filesystem.js")') &&
+			managerSource.includes('require("./remote.js")') &&
+			managerSource.includes('require("./runtime-archive.js")'),
+		"Manager dependencies should use focused backend modules.",
+	);
 	assert(mainSource.includes("label: \"File\"") && mainSource.includes("label: \"View\"") && mainSource.includes("label: \"Help\""), "Application menu is missing expected menus.");
 	assert(
 		mainSource.includes("label: \"Export HachiGen Logs\"") &&
@@ -280,7 +354,7 @@ function validateRendererAndMenuWiring() {
 	assert(
 		preloadSource.includes("getDiagnostics") &&
 		preloadSource.includes("exportSupportBundle") &&
-		rendererSource.includes("api.exportSupportBundle()"),
+		rendererModules.includes("api.exportSupportBundle()"),
 		"Diagnostics bundle IPC actions are not wired.",
 	);
 	assert(
@@ -326,8 +400,8 @@ function validateRendererAndMenuWiring() {
 		"The global bot context should drive shared views while Fleet remains an inventory manager.",
 	);
 	assert(
-		rendererSource.includes("function renderStatusCard(") &&
-		rendererSource.includes("function renderCheckList(") &&
+		rendererModules.includes("function renderStatusCard(") &&
+		rendererModules.includes("function renderCheckList(") &&
 			!indexSource.includes("selected-bot-") &&
 			!rendererSource.includes("copy-external-config-secret") &&
 			indexSource.includes('data-action="start">Start</button>'),
@@ -427,7 +501,7 @@ function validateRendererAndMenuWiring() {
 			mainSource.includes("manager:start-testing-bot") &&
 			managerSource.includes('path.join(this.profilesDir, "Testing")') &&
 			managerSource.includes("os:v1:") &&
-			rendererSource.includes('testing: "flask"') &&
+			rendererModules.includes('testing: "flask"') &&
 			managerSource.includes("fleet: this.getFleetState()") &&
 			indexSource.includes("The production process can remain online") &&
 			!managerSource.includes("Stop this bot's production PM2 process before starting a test identity."),
@@ -459,7 +533,7 @@ function validateRendererAndMenuWiring() {
 		"Fleet bot rows should retain only inventory selection and removal instead of duplicating shared operational controls.",
 	);
 	assert(
-		rendererSource.includes('"choose-fleet-bot-folder": "folder"') &&
+		rendererModules.includes('"choose-fleet-bot-folder": "folder"') &&
 			/fleetEntry[\s\S]*decorateControlIcon\(button, iconNameForControl\(button\)\)/u.test(rendererSource),
 		"Fleet static and generated action buttons should use the shared icon system.",
 	);
@@ -613,7 +687,7 @@ function validateRendererAndMenuWiring() {
 	);
 	assert(mainSource.includes("isAllowedExternalUrl") && mainSource.includes("will-navigate") && mainSource.includes("Blocked external link"), "External links should be restricted to known destinations.");
 	assert(mainSource.includes("showRecoveryNoticeIfNeeded") && mainSource.includes("getPendingRecoveryEvent"), "Startup recovery notice is not wired.");
-	assert(managerSource.includes("hachigen-runtime-archive-v1") && managerSource.includes("restoreRuntimeArchive"), "Runtime archive export/restore support is missing.");
+	assert(runtimeArchiveSource.includes("hachigen-runtime-archive-v1") && managerSource.includes("restoreRuntimeArchive"), "Runtime archive export/restore support is missing.");
 	assert(rendererSource.includes("function setupRecommendation(") && rendererSource.includes("function showSetupGuideModal("), "Renderer is missing setup recommendation or guide modal logic.");
 	const setupUpdateStepIndex = rendererSource.indexOf("id: \"updates\"");
 	const setupRuntimeStepIndex = rendererSource.indexOf("id: \"runtime\"");
@@ -622,7 +696,7 @@ function validateRendererAndMenuWiring() {
 		"Setup progress should check or review updates before offering to start Hachi.",
 	);
 	assert(rendererSource.includes("Check updates before starting Hachi."), "Update-check setup step should explain that updates come before starting Hachi.");
-	assert(rendererSource.includes("ICON_PATHS") && rendererSource.includes("installRendererDiagnosticsHooks"), "Renderer is missing icon decoration or diagnostics error hooks.");
+	assert(rendererModules.includes("ICON_PATHS") && rendererSource.includes("installRendererDiagnosticsHooks"), "Renderer is missing icon decoration or diagnostics error hooks.");
 	assert(
 		stylesSource.includes(".dashboard-grid") &&
 		stylesSource.includes(".setup-guide-step") &&
@@ -921,6 +995,64 @@ async function validateRuntimeArchiveRoundTrip() {
 		assert(!fs.existsSync(path.join(restoreRoot, "exports", "old.tar.gz")), "Runtime archive should not restore nested exports.");
 		assert(!fs.existsSync(path.join(restoreRoot, "logs", "hachi.log")), "Runtime archive should not restore logs.");
 		assert(!fs.existsSync(path.join(restoreRoot, ".git", "config")), "Runtime archive should not restore Git metadata.");
+	} finally {
+		restoreEnvValue("APPDATA", originalAppData);
+		restoreEnvValue("XDG_CONFIG_HOME", originalXdgConfigHome);
+		fs.rmSync(tempDir, { force: true, recursive: true });
+	}
+}
+
+async function validateRuntimeArchiveRestoreRollback() {
+	const { HachiManager } = requireFresh("src", "manager.js");
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "hachigen-runtime-rollback-"));
+	const originalAppData = process.env.APPDATA;
+	const originalXdgConfigHome = process.env.XDG_CONFIG_HOME;
+
+	try {
+		process.env.APPDATA = path.join(tempDir, "appData");
+		process.env.XDG_CONFIG_HOME = path.join(tempDir, "xdgConfig");
+		const sourceRoot = path.join(tempDir, "source");
+		const destinationRoot = path.join(tempDir, "destination");
+		fs.mkdirSync(sourceRoot, { recursive: true });
+		fs.writeFileSync(path.join(sourceRoot, "aa.txt"), "new-a", "utf8");
+		fs.writeFileSync(path.join(sourceRoot, "bb.txt"), "new-b", "utf8");
+
+		const exporter = new HachiManager({
+			defaultInstallPath: sourceRoot,
+			managerRoot: projectRoot,
+			userDataPath: path.join(tempDir, "exporterUserData"),
+		});
+		const exported = await exporter.exportRuntimeArchive({
+			source: "local",
+			targetPath: path.join(tempDir, "rollback.tar.gz"),
+		});
+
+		fs.mkdirSync(destinationRoot, { recursive: true });
+		fs.writeFileSync(path.join(destinationRoot, "aa.txt"), "original-a", "utf8");
+		// A directory at the second file's path forces the restore to fail after
+		// the first file has already been replaced.
+		fs.mkdirSync(path.join(destinationRoot, "bb.txt"));
+
+		const restorer = new HachiManager({
+			defaultInstallPath: destinationRoot,
+			managerRoot: projectRoot,
+			userDataPath: path.join(tempDir, "restorerUserData"),
+		});
+		restorer.ensureHachiStopped = async () => undefined;
+		let restoreError = null;
+
+		try {
+			await restorer.restoreRuntimeArchive(exported.archivePath);
+		} catch (error) {
+			restoreError = error;
+		}
+
+		assert(
+			restoreError?.message.includes("rolled back"),
+			`A partial runtime restore should report automatic rollback. Result: ${restoreError?.message || "no error"}`,
+		);
+		assert(fs.readFileSync(path.join(destinationRoot, "aa.txt"), "utf8") === "original-a", "Runtime restore rollback should restore files replaced before the failure.");
+		assert(fs.statSync(path.join(destinationRoot, "bb.txt")).isDirectory(), "Runtime restore rollback should preserve the path that caused the failure.");
 	} finally {
 		restoreEnvValue("APPDATA", originalAppData);
 		restoreEnvValue("XDG_CONFIG_HOME", originalXdgConfigHome);
@@ -1420,6 +1552,278 @@ function validateGenericSqliteViewerWorker() {
 		}
 	} finally {
 		fs.rmSync(tempDir, { force: true, maxRetries: 5, recursive: true, retryDelay: 100 });
+	}
+}
+
+async function validateFleetWorkerExecution() {
+	const { HachiManager } = requireFresh("src", "manager.js");
+	const { DatabaseSync } = require("node:sqlite");
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "hachigen-fleet-workers-"));
+	try {
+		const manager = new HachiManager({ managerRoot: projectRoot, defaultInstallPath: tempDir, userDataPath: path.join(tempDir, "userData") });
+		const context = {
+			definition: { capabilities: {}, fingerprint: "smoke", paths: { database: "bot.sqlite" } },
+			deployment: { approvedCapabilities: {}, definitionFingerprint: "smoke", installPath: tempDir },
+			server: { connection: { type: "local" } },
+		};
+		manager.getFleetDeploymentContext = () => context;
+		manager.getLocalTestingDeploymentContext = () => context;
+		manager.readTestingIdentity = () => ({ id: "smoke", name: "Smoke" });
+		manager.testingDatabaseEnvironment = () => ({ env: {} });
+		context.definition.id = "smoke";
+		const testRoot = path.join(manager.testingProfilesDir, "smoke", "data", "smoke");
+		fs.mkdirSync(testRoot, { recursive: true });
+		for (const root of [tempDir, testRoot]) {
+			const db = new DatabaseSync(path.join(root, "bot.sqlite"));
+			db.exec("CREATE TABLE cards (id INTEGER); INSERT INTO cards VALUES (42);");
+			db.close();
+		}
+		// The approved adapter fixture exposes only the bot-owned query contract.
+		fs.mkdirSync(path.join(tempDir, "database"));
+		fs.writeFileSync(path.join(tempDir, "database", "dbToolConnection.js"), `
+const { DatabaseSync } = require('node:sqlite');
+exports.openToolDatabase = ({ dbPath, readonly }) => {
+ const db = new DatabaseSync(dbPath, { readOnly: readonly });
+ return { all: (sql, params = []) => db.prepare(sql).all(...params),
+  get: (sql, params = []) => db.prepare(sql).get(...params),
+  exec: sql => db.exec(sql), close: () => db.close() };
+};
+`);
+		const stageWorker = manager.getDatabaseWorkerPath.bind(manager);
+		const staged = [];
+		manager.getDatabaseWorkerPath = file => {
+			const workerPath = stageWorker(file);
+			assert(path.dirname(workerPath) === manager.userDataPath, "Fleet workers must execute outside the bundled archive.");
+			assert(fs.readFileSync(workerPath, "utf8") === readSource("src", file), "Staged worker must match the bundle.");
+			staged.push(file);
+			return workerPath;
+		};
+		for (const approved of [false, true]) {
+			context.definition.capabilities.databaseToolConnection = approved;
+			context.deployment.approvedCapabilities.databaseToolConnection = approved;
+			const viewer = await manager.readFleetDatabaseTable("smoke", "cards");
+			assert(viewer.rows[0].id === 42, "Fleet viewer failed to read the fixture database.");
+			const testing = await manager.readTestingDatabaseTable("smoke", "smoke", "cards");
+			assert(testing.rows[0].id === 42, "Testing viewer failed to read its isolated database.");
+			const snapshot = await manager.readFleetDatabaseSnapshot(context);
+			assert(snapshot.equals(fs.readFileSync(path.join(tempDir, "bot.sqlite"))), "Fleet snapshot changed database bytes.");
+		}
+		assert(staged.length === 6, "Every local viewer and snapshot path must stage its worker.");
+		const genericPath = stageWorker("sqlite-viewer-worker.js");
+		fs.writeFileSync(genericPath, "stale worker");
+		assert(fs.readFileSync(stageWorker("sqlite-viewer-worker.js"), "utf8") === readSource("src", "sqlite-viewer-worker.js"), "Staging must refresh stale workers.");
+	} finally {
+		fs.rmSync(tempDir, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
+	}
+}
+
+async function validateNativeUpdateRollback() {
+	const { HachiManager } = requireFresh("src", "manager.js");
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "hachigen-native-update-rollback-"));
+	try {
+		const manager = new HachiManager({
+			defaultInstallPath: tempDir,
+			managerRoot: projectRoot,
+			userDataPath: path.join(tempDir, "userData"),
+		});
+		const previousCommit = "0123456789abcdef0123456789abcdef01234567";
+		const gitCalls = [];
+		let dependencyInstalls = 0;
+		manager.updateState = { available: true, blocked: false };
+		manager.backupBeforeUpdate = async () => ({ backupDir: "smoke-backup" });
+		manager.runGit = async args => {
+			gitCalls.push(args.join(" "));
+			if (args[0] === "rev-parse") {
+				return { stdout: `${previousCommit}\n`, stderr: "" };
+			}
+			return { stdout: "", stderr: "" };
+		};
+		manager.ensureNpmDependencies = async () => {
+			dependencyInstalls += 1;
+			if (dependencyInstalls === 1) {
+				throw new Error("smoke dependency installation failed");
+			}
+		};
+		let updateError = null;
+
+		try {
+			await manager.applyUpdate();
+		} catch (error) {
+			updateError = error;
+		}
+
+		assert(gitCalls.includes("merge --ff-only origin/main"), "Native update should attempt the verified fast-forward merge.");
+		assert(gitCalls.includes(`reset --hard ${previousCommit}`), "A failed dependency install should restore the pre-update commit.");
+		assert(dependencyInstalls === 2, "Rollback should reinstall dependencies for the restored commit.");
+		assert(updateError?.message.includes("was restored and its dependencies were reinstalled"), "Update failure should explain that rollback completed.");
+	} finally {
+		fs.rmSync(tempDir, { force: true, recursive: true });
+	}
+}
+
+function validateAtomicSettingsWrite() {
+	const { HachiManager } = requireFresh("src", "manager.js");
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "hachigen-settings-atomic-"));
+	try {
+		const manager = new HachiManager({
+			defaultInstallPath: tempDir,
+			managerRoot: projectRoot,
+			userDataPath: path.join(tempDir, "userData"),
+		});
+		manager.settings.windowState = { height: 720, maximized: false, width: 1040, x: 10, y: 20 };
+		manager.saveSettings();
+		manager.settings.windowState.width = 1240;
+		manager.saveSettings();
+		const settings = JSON.parse(fs.readFileSync(manager.settingsPath, "utf8"));
+		const temporaryFiles = fs.readdirSync(manager.userDataPath)
+			.filter(name => name.startsWith("settings.json.") && name.endsWith(".tmp"));
+
+		assert(settings.windowState?.width === 1240, "Atomic settings writes should replace an existing settings file.");
+		assert(temporaryFiles.length === 0, "Atomic settings writes should not leave temporary files behind.");
+	} finally {
+		fs.rmSync(tempDir, { force: true, recursive: true });
+	}
+}
+
+async function validateMutationSerialization() {
+	const { HachiManager } = requireFresh("src", "manager.js");
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "hachigen-mutation-queue-"));
+	try {
+		const manager = new HachiManager({
+			defaultInstallPath: tempDir,
+			managerRoot: projectRoot,
+			userDataPath: path.join(tempDir, "userData"),
+		});
+		let active = 0;
+		let maxActive = 0;
+		const order = [];
+		const wait = milliseconds => new Promise(resolve => {
+			setTimeout(resolve, milliseconds);
+		});
+		const runTask = (name, nested = false) => manager.runMutation(async () => {
+			active += 1;
+			maxActive = Math.max(maxActive, active);
+			order.push(`${name}:start`);
+			await wait(20);
+			if (nested) {
+				await manager.runMutation(async () => {
+					order.push("nested");
+				});
+			}
+			await wait(10);
+			order.push(`${name}:end`);
+			active -= 1;
+		});
+
+		await Promise.all([
+			runTask("first", true),
+			runTask("second"),
+			runTask("third"),
+		]);
+
+		assert(maxActive === 1, "Mutating manager operations should never overlap.");
+		assert(order.join(",") === "first:start,nested,first:end,second:start,second:end,third:start,third:end",
+			"Mutation serialization should preserve queue order and allow nested operations.");
+	} finally {
+		fs.rmSync(tempDir, { force: true, recursive: true });
+	}
+}
+
+async function validateProcessTreeTermination() {
+	const { run } = requireFresh("src", "shell.js");
+	const childScript = [
+		"const { spawn } = require('node:child_process');",
+		"const child = spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000)'], { stdio: 'ignore' });",
+		"process.stdout.write(String(child.pid));",
+		"setInterval(() => undefined, 1000);",
+	].join("");
+	let grandchildPid = 0;
+
+	try {
+		await run("node", ["-e", childScript], { timeoutMs: 1200 });
+	} catch (error) {
+		grandchildPid = Number.parseInt(String(error.result?.stdout || "").trim(), 10);
+	}
+
+	assert(Number.isInteger(grandchildPid) && grandchildPid > 0, "Process-tree timeout test did not capture the child PID.");
+	await new Promise(resolve => {
+		setTimeout(resolve, 1500);
+	});
+	let alive = true;
+	try {
+		process.kill(grandchildPid, 0);
+	} catch {
+		alive = false;
+	}
+	if (alive) {
+		try {
+			process.kill(grandchildPid, "SIGKILL");
+		} catch {
+			// The cleanup is best-effort after the assertion has enough evidence.
+		}
+	}
+	if (process.platform === "win32" && process.env.HACHIGEN_TEST_PROCESS_TREE !== "1") {
+		// Restricted Windows test sandboxes can block taskkill even for the current
+		// user. CI enables the strict process-tree assertion explicitly.
+		return;
+	}
+	assert(!alive, "Timed-out commands should terminate grandchild processes.");
+}
+
+function validateContractsAndScriptAssets() {
+	const { HachiManager } = requireFresh("src", "manager.js");
+	const { assertBackupRecord, normalizeUpdateSnapshot } = requireFresh("src", "contracts.js");
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "hachigen-contracts-"));
+	try {
+		const manager = new HachiManager({
+			defaultInstallPath: tempDir,
+			managerRoot: projectRoot,
+			userDataPath: path.join(tempDir, "userData"),
+		});
+		const record = assertBackupRecord({
+			backupPath: path.join(tempDir, "backup.hgbak"),
+			createdAt: new Date().toISOString(),
+			deploymentId: "deployment-smoke",
+			key: "protected-key",
+			reason: "backup",
+			serverId: "local",
+		});
+		assert(record.reason === "backup", "Valid backup contracts should pass unchanged.");
+		let invalidRejected = false;
+		try {
+			assertBackupRecord({ backupPath: "", createdAt: "", deploymentId: "", key: "", reason: "", serverId: "" });
+		} catch {
+			invalidRejected = true;
+		}
+		assert(invalidRejected, "Invalid backup contracts should be rejected before vault persistence.");
+		const update = normalizeUpdateSnapshot({ message: "Available", status: "available", updateAvailable: true }, {
+			checkedAt: null,
+			message: "Unchecked",
+			status: "unchecked",
+			updateAvailable: false,
+		});
+		assert(update.updateAvailable && update.status === "available", "Update contracts should normalize boundary state.");
+
+		const scripts = [
+			manager.remoteDatabaseProtectionScript("state"),
+			manager.databaseCipherVerificationScript(),
+			manager.databaseEncryptionConversionScript("smoke-backup.sqlite"),
+			manager.databaseKeyRotationScript("smoke-backup.sqlite", { rotateBackups: true }),
+			manager.databaseBackupRotationScript(),
+			manager.databaseTransferTransformScript(),
+			manager.remoteRuntimeArchiveScript(),
+			manager.remoteSecretsKeyArchiveScript(),
+			manager.remoteRuntimeTransferRollbackScript(),
+		];
+		for (const source of scripts) {
+			assert(!source.includes("HACHIGEN_CONFIG */ {}"), "Script assets should receive injected configuration.");
+			const scriptPath = path.join(tempDir, `asset-${crypto.randomUUID()}.js`);
+			fs.writeFileSync(scriptPath, source, "utf8");
+			const syntax = childProcess.spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8", windowsHide: true });
+			assert(syntax.status === 0, `Generated script asset is invalid: ${syntax.stderr || syntax.stdout}`);
+		}
+	} finally {
+		fs.rmSync(tempDir, { force: true, recursive: true });
 	}
 }
 
@@ -2162,6 +2566,7 @@ async function main() {
 	await test("self-update uses running package version before saved release tag", validateSelfUpdateUsesRunningVersion);
 	await test("diagnostics bundle is created and redacted", validateDiagnosticsBundle);
 	await test("runtime archive exports and restores secrets-bearing project data", validateRuntimeArchiveRoundTrip);
+	await test("runtime archive restores roll back partial replacements", validateRuntimeArchiveRestoreRollback);
 	await test("Fleet runtime archives preserve external Hachi keys without a database", validateFleetRuntimeArchiveWithoutDatabase);
 	await test("remote runtime transfer rolls back after database verification failure", validateRemoteRuntimeTransferVerificationRollback);
 	await test("runtime transfer preserves replaced database and key centrally", validateLocalRuntimeTransferPreservation);
@@ -2170,6 +2575,12 @@ async function main() {
 	await test("shell wrapper resolves allowed commands safely", validateShellWrapperHardening);
 	await test("database worker stages from standalone manager source", validateDatabaseWorkerStaging);
 	await test("generic SQLite viewer reads additional bot databases", validateGenericSqliteViewerWorker);
+	await test("Fleet production, testing, and snapshot workers execute staged files", validateFleetWorkerExecution);
+	await test("native updates restore the prior commit when dependency installation fails", validateNativeUpdateRollback);
+	await test("settings updates replace files atomically", validateAtomicSettingsWrite);
+	await test("mutating manager operations are serialized and reentrant", validateMutationSerialization);
+	await test("timed-out commands terminate complete process trees", validateProcessTreeTermination);
+	await test("contracts and staged script assets validate", validateContractsAndScriptAssets);
 	await test("Hachi pre-update backups use consistent database snapshots", validatePreUpdateDatabaseSnapshots);
 	await test("logs redact secrets and hide Git plumbing", validateLoggingAndQuietState);
 	await test("update checks are deduplicated", validateUpdateCheckDeduplication);

@@ -1,0 +1,2 @@
+const CONFIG = /* HACHIGEN_CONFIG */ {};
+const fs=require('node:fs'),path=require('node:path');const secrets=require('./config/secretEncryption.js');const configured=JSON.parse(process.argv[1]);const filePath=secrets.resolveKeyFilePath(configured,process.cwd());const content=fs.readFileSync(filePath);if(!content.toString('utf8').trim())throw new Error('Configured secrets key file is empty');process.stdout.write(JSON.stringify({filePath,content:content.toString('base64')}));

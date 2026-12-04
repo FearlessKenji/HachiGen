@@ -25,6 +25,7 @@ const ALLOWED_COMMANDS = new Set([
 ]);
 const WINDOWS_COMMAND_PROCESSOR = "C:\\Windows\\System32\\cmd.exe";
 const WINDOWS_COMMAND_RESOLVER = "C:\\Windows\\System32\\where.exe";
+const WINDOWS_TASKKILL = "C:\\Windows\\System32\\taskkill.exe";
 const POSIX_COMMAND_RESOLVERS = ["/usr/bin/which", "/bin/which"];
 const WINDOWS_COMMAND_SHIMS = new Set(["npm", "npx", "pm2", "pnpm", "yarn"]);
 const commandPathCache = new Map();
@@ -212,6 +213,9 @@ function resolveCommandPath(command, args = [], cwd = null) {
 function buildSpawnOptions({ cwd, env, input }) {
 	const options = {
 		cwd,
+		// POSIX children start in their own process group so timeout handling can
+		// terminate grandchildren as well as the direct command.
+		detached: process.platform !== "win32",
 		shell: false,
 		stdio: [input === null || input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 		windowsHide: true,
@@ -224,6 +228,29 @@ function buildSpawnOptions({ cwd, env, input }) {
 	}
 
 	return options;
+}
+
+function terminateProcessTree(child) {
+	if (!child?.pid) {
+		return;
+	}
+
+	if (process.platform === "win32") {
+		const result = spawnSync(WINDOWS_TASKKILL, ["/pid", String(child.pid), "/T", "/F"], {
+			stdio: "ignore",
+			windowsHide: true,
+		});
+		if (result.status !== 0) {
+			child.kill();
+		}
+		return;
+	}
+
+	try {
+		process.kill(-child.pid, "SIGKILL");
+	} catch {
+		child.kill("SIGKILL");
+	}
 }
 
 // Decide the real process and arguments passed to spawn().
@@ -313,7 +340,7 @@ function run(command, args = [], options = {}) {
 		// Long-running installs can hang if another process is waiting for input.
 		// The timeout turns that into a visible error instead of a frozen app.
 		const timeout = setTimeout(() => {
-			child.kill();
+			terminateProcessTree(child);
 			const result = { command, args, cwd, code: 124, stdout, stderr };
 			const excerpt = commandOutputExcerpt(stdout, stderr);
 			const reason = excerpt ? ` Last output: ${excerpt}` : "";

@@ -3,7 +3,7 @@
 // This file owns browser-window state only. It never reads files or runs shell
 // commands directly; every privileged action goes through window.hachiGen, which
 // preload.js maps to IPC handlers in the Electron main process.
-const api = window.hachiGen;
+let api = window.hachiGen;
 
 // renderer/app.js runs inside the visible HachiGen window.
 // It reads state from the backend, updates text/classes in index.html,
@@ -24,227 +24,42 @@ const viewTitles = {
 const ONBOARDING_DISMISSED_KEY = "hachigen:onboarding-dismissed:v1";
 const SELECTED_BOT_KEY = "hachigen:selected-bot:v1";
 const HACHI_BOT_ID = "hachi";
-// Inline Lucide SVG shapes. Keeping these here avoids extra asset files or runtime packages.
-const ICON_PATHS = {
-	archive: [
-		["rect", { height: "5", rx: "1", width: "20", x: "2", y: "3" }],
-		["path", { d: "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" }],
-		["path", { d: "M10 12h4" }],
-	],
-	check: [["path", { d: "M20 6 9 17l-5-5" }]],
-	clipboard: [
-		["rect", { height: "4", rx: "1", ry: "1", width: "8", x: "8", y: "2" }],
-		["path", { d: "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" }],
-	],
-	copy: [
-		["rect", { height: "14", rx: "2", ry: "2", width: "14", x: "8", y: "8" }],
-		["path", { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" }],
-	],
-	database: [
-		["ellipse", { cx: "12", cy: "5", rx: "9", ry: "3" }],
-		["path", { d: "M3 5V19A9 3 0 0 0 21 19V5" }],
-		["path", { d: "M3 12A9 3 0 0 0 21 12" }],
-	],
-	download: [
-		["path", { d: "M12 15V3" }],
-		["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }],
-		["path", { d: "m7 10 5 5 5-5" }],
-	],
-	external: [
-		["path", { d: "M15 3h6v6" }],
-		["path", { d: "M10 14 21 3" }],
-		["path", { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" }],
-	],
-	folder: [["path", { d: "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" }]],
-	flask: [
-		["path", { d: "M10 2v7.3L4.5 19a2 2 0 0 0 1.74 3h11.52a2 2 0 0 0 1.74-3L14 9.3V2" }],
-		["path", { d: "M8.5 2h7" }],
-		["path", { d: "M6.5 17h11" }],
-	],
-	key: [
-		["path", { d: "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" }],
-		["circle", { cx: "16.5", cy: "7.5", fill: "currentColor", r: ".5" }],
-	],
-	layoutDashboard: [
-		["rect", { height: "9", rx: "1", width: "7", x: "3", y: "3" }],
-		["rect", { height: "5", rx: "1", width: "7", x: "14", y: "3" }],
-		["rect", { height: "9", rx: "1", width: "7", x: "14", y: "12" }],
-		["rect", { height: "5", rx: "1", width: "7", x: "3", y: "16" }],
-	],
-	logs: [
-		["path", { d: "M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" }],
-		["path", { d: "M14 2v5a1 1 0 0 0 1 1h5" }],
-		["path", { d: "M10 9H8" }],
-		["path", { d: "M16 13H8" }],
-		["path", { d: "M16 17H8" }],
-	],
-	package: [
-		["path", { d: "M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z" }],
-		["path", { d: "M12 22V12" }],
-		["polyline", { points: "3.29 7 12 12 20.71 7" }],
-		["path", { d: "m7.5 4.27 9 5.15" }],
-	],
-	play: [["path", { d: "M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" }]],
-	refresh: [
-		["path", { d: "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" }],
-		["path", { d: "M21 3v5h-5" }],
-		["path", { d: "M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" }],
-		["path", { d: "M8 16H3v5" }],
-	],
-	remote: [
-		["rect", { height: "8", rx: "2", ry: "2", width: "20", x: "2", y: "2" }],
-		["rect", { height: "8", rx: "2", ry: "2", width: "20", x: "2", y: "14" }],
-		["line", { x1: "6", x2: "6.01", y1: "6", y2: "6" }],
-		["line", { x1: "6", x2: "6.01", y1: "18", y2: "18" }],
-	],
-	restore: [
-		["path", { d: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }],
-		["path", { d: "M3 3v5h5" }],
-	],
-	save: [
-		["path", { d: "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" }],
-		["path", { d: "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" }],
-		["path", { d: "M7 3v4a1 1 0 0 0 1 1h7" }],
-	],
-	search: [
-		["path", { d: "m21 21-4.34-4.34" }],
-		["circle", { cx: "11", cy: "11", r: "8" }],
-	],
-	send: [
-		["path", { d: "M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z" }],
-		["path", { d: "m21.854 2.147-10.94 10.939" }],
-	],
-	settings: [
-		["path", { d: "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" }],
-		["circle", { cx: "12", cy: "12", r: "3" }],
-	],
-	shield: [["path", { d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" }]],
-	shieldCheck: [
-		["path", { d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" }],
-		["path", { d: "m9 12 2 2 4-4" }],
-	],
-	square: [["rect", { height: "18", rx: "2", width: "18", x: "3", y: "3" }]],
-	x: [
-		["path", { d: "M18 6 6 18" }],
-		["path", { d: "m6 6 12 12" }],
-	],
-	trash: [
-		["path", { d: "M10 11v6" }],
-		["path", { d: "M14 11v6" }],
-		["path", { d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" }],
-		["path", { d: "M3 6h18" }],
-		["path", { d: "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" }],
-	],
-	upload: [
-		["path", { d: "M12 3v12" }],
-		["path", { d: "m17 8-5-5-5 5" }],
-		["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }],
-	],
-	wrench: [["path", { d: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z" }]],
-};
-const VIEW_ICONS = {
-	dashboard: "layoutDashboard",
-	fleet: "remote",
-	credentials: "key",
-	security: "shieldCheck",
-	database: "database",
-	diagnostics: "shieldCheck",
-	logs: "logs",
-	testing: "flask",
-	remote: "remote",
-	setup: "settings",
-	updates: "download",
-};
-const ACTION_ICONS = {
-	"activate-fleet-deployment": "check",
-	"add-fleet-deployment": "package",
-	"add-fleet-server": "remote",
-	"apply-sanitize": "shieldCheck",
-	"audit-fleet-security": "shieldCheck",
-	"about-close": "x",
-	"backup-database": "archive",
-	"database-transfer-backup": "archive",
-	"database-transfer-close": "x",
-	"database-transfer-pull": "download",
-	"database-transfer-push": "upload",
-	"database-transfer-restore": "restore",
-	browse: "folder",
-	"browse-fleet-ssh-key": "folder",
-	"browse-ssh-key": "folder",
-	"cancel-fleet-server-edit": "x",
-	"check-hachigen-update": "download",
-	"check-all-updates": "download",
-	"check-updates": "download",
-	"clear-hachigen-logs": "trash",
-	"clear-pm2-logs": "trash",
-	"copy-diagnostic-info": "copy",
-	"copy-secret": "copy",
-	"copy-testing-secret": "copy",
-	"delete-stash": "trash",
-	"delete-testing-profile": "trash",
-	deploy: "send",
-	"edit-fleet-server": "settings",
-	"encrypt-fleet-database": "shieldCheck",
-	"export-database-key-backup": "key",
-	"export-runtime-archive": "download",
-	"pull-remote-runtime": "download",
-	"push-remote-runtime": "send",
-	"export-support-bundle": "package",
-	"fleet-edit-credentials": "key",
-	"force-migrate-database": "database",
-	"generate-database-key": "key",
-	"hachigen-update-close": "x",
-	"hachigen-update-start": "download",
-	"install-validate": "wrench",
-	"install-bot-definition": "package",
-	"list-fleet-backups": "archive",
-	"migrate-database": "database",
-	"new-testing-profile": "flask",
-	"open-folder": "folder",
-	"open-hachigen-log-folder": "logs",
-	"open-hachigen-release": "external",
-	"prune-fleet-backups": "trash",
-	"prune-fleet-logs": "trash",
-	"show-about": "clipboard",
-	refresh: "refresh",
-	"refresh-database-viewer": "refresh",
-	"refresh-diagnostics": "refresh",
-	"refresh-fleet": "refresh",
-	"refresh-testing-run": "refresh",
-	restart: "restore",
-	"restore-database": "restore",
-	"restore-stash": "restore",
-	"reapprove-fleet-deployment": "shieldCheck",
-	"reapprove-testing-profile": "shieldCheck",
-	"remove-bot-definition": "trash",
-	"remove-fleet-deployment": "trash",
-	"remove-fleet-server": "trash",
-	"reset-testing-commands": "restore",
-	"rotate-database-backups": "restore",
-	"sanitize-database": "shieldCheck",
-	"save-path": "save",
-	"save-fleet-policies": "save",
-	"save-remote-settings": "save",
-	"setup-guide-close": "x",
-	"setup-guide-primary": "check",
-	"show-database": "database",
-	"show-diagnostics": "shieldCheck",
-	"show-logs": "logs",
-	"show-remote": "remote",
-	"show-setup": "settings",
-	"show-setup-guide": "check",
-	"show-updates": "download",
-	"start": "play",
-	"start-testing-bot": "play",
-	stop: "square",
-	"stop-testing-bot": "square",
-	"test-remote": "search",
-	update: "download",
-	"update-hachi": "download",
-	validate: "check",
-	"verify-database-protection": "shieldCheck",
-	"choose-fleet-bot-folder": "folder",
-};
+const {
+	$,
+	$all,
+	configureSecretCopyButton,
+	decorateControlIcon,
+	decorateStaticIcons,
+	formatBytes,
+	formatDateTime,
+	formatFileSize,
+	formatStatusLabel,
+	hachiGenUpdateMetaLabel,
+	iconNameForControl,
+	pluralize,
+	renderCheckList,
+	renderStatusCard,
+	repositoryBranchLabel,
+	repositoryRemoteLabel,
+	setDisabled,
+	setDot,
+	setElementText,
+	setInputValue,
+	setText,
+	shortPath,
+	updateSummaryText,
+} = window.HachiGenUi;
+const {
+	closeConfirmModal,
+	closeSharedModal,
+	createModalButton,
+	createModalDetails,
+	createModalSelect,
+	createModalSummary,
+	showConfirmModal,
+	showSharedModal,
+} = window.HachiGenModals;
+
 const ABOUT_LINKS = {
 	changelog: "https://github.com/FearlessKenji/HachiGen/blob/main/CHANGELOG.md",
 	patchNotes: "https://github.com/FearlessKenji/HachiGen/blob/main/docs/patch-notes.md",
@@ -289,7 +104,6 @@ const envConfigFields = [
 // sanitizeReport: last database sanitation review/apply result.
 // databaseView/databaseSort/databaseViewerLoading: table preview state.
 // forceMigrationUnlocked: one-session flag for the dangerous migration button.
-// confirmationResolve: current modal promise resolver.
 // lastConfig: latest Setup config metadata, used to restore copy-button state.
 // hachiGenUpdateWizard: active self-update wizard state while the modal is open.
 // setupGuidePrimaryAction/setupGuideOpen: current setup-guide modal routing.
@@ -314,7 +128,6 @@ let databaseViewerLoading = false;
 let databaseSort = { column: "", direction: "" };
 let databaseSource = "production";
 let forceMigrationUnlocked = false;
-let confirmationResolve = null;
 let lastConfig = null;
 let hachiGenUpdateWizard = null;
 let setupGuidePrimaryAction = "show-setup";
@@ -345,109 +158,6 @@ function setDatabaseViewerLoading(nextLoading) {
 function setDatabaseSort(nextSort) {
 	// Keep sort-state writes explicit and lint-friendly around async loads.
 	databaseSort = nextSort;
-}
-
-// Tiny DOM helpers. They centralize common document lookups so the rest of
-// this file can read like UI intent instead of repeated querySelector calls.
-function $(selector) {
-	return document.querySelector(selector);
-}
-
-function $all(selector) {
-	return Array.from(document.querySelectorAll(selector));
-}
-
-function createIcon(iconName) {
-	const paths = ICON_PATHS[iconName];
-
-	if (!paths) {
-		return null;
-	}
-
-	const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-	svg.classList.add("ui-icon");
-	svg.setAttribute("aria-hidden", "true");
-	svg.setAttribute("focusable", "false");
-	svg.setAttribute("viewBox", "0 0 24 24");
-
-	for (const shape of paths) {
-		const [tagName, attrs] = Array.isArray(shape) ? shape : ["path", { d: shape }];
-		const element = document.createElementNS("http://www.w3.org/2000/svg", tagName);
-
-		for (const [name, value] of Object.entries(attrs)) {
-			element.setAttribute(name, value);
-		}
-
-		svg.append(element);
-	}
-
-	return svg;
-}
-
-function setElementText(element, value) {
-	if (element?.tagName === "BUTTON") {
-		const icon = element.querySelector(".ui-icon")?.cloneNode(true);
-		element.textContent = "";
-
-		if (icon) {
-			element.append(icon);
-		}
-
-		element.append(document.createTextNode(value ?? ""));
-		return;
-	}
-
-	if (element) {
-		element.textContent = value ?? "";
-	}
-}
-
-function decorateControlIcon(element, iconName) {
-	if (!element || !iconName || element.querySelector(".ui-icon")) {
-		return;
-	}
-
-	const icon = createIcon(iconName);
-
-	if (icon) {
-		element.prepend(icon);
-	}
-}
-
-function iconNameForControl(element) {
-	if (!element) {
-		return "";
-	}
-
-	if (element.dataset.view) {
-		return VIEW_ICONS[element.dataset.view] || "";
-	}
-
-	return ACTION_ICONS[element.dataset.action] || "";
-}
-
-function decorateStaticIcons(root = document) {
-	root.querySelectorAll("button[data-action], button[data-view]").forEach(button => {
-		decorateControlIcon(button, iconNameForControl(button));
-	});
-}
-
-function configureSecretCopyButton(button, copyable, unavailableTitle = "No saved value") {
-	if (!button) {
-		return;
-	}
-
-	button.disabled = !copyable;
-	button.title = copyable ? "Copy saved value to clipboard for 60 seconds" : unavailableTitle;
-	decorateControlIcon(button, "copy");
-}
-
-// Safely update text when an element exists. Missing elements are ignored so
-// one renderer function can update several views without crashing off-screen tabs.
-function setText(selector, value) {
-	const element = $(selector);
-
-	setElementText(element, value);
 }
 
 function selectedTextTouchesElement(element) {
@@ -543,157 +253,6 @@ function clearLogText(logElementId) {
 	setText(`#${logElementId}`, "");
 }
 
-function setInputValue(selector, value) {
-	const element = $(selector);
-
-	if (element && document.activeElement !== element) {
-		element.value = value ?? "";
-	}
-}
-
-// Replace a status dot's classes with the current health class. The color is
-// defined in CSS, so JavaScript only decides the state, not the styling.
-function setDot(selector, status) {
-	const element = $(selector);
-
-	if (!element) {
-		return;
-	}
-
-	element.className = `dot ${status || "muted"}`;
-}
-
-// Enable or disable a single button by selector. This is mainly used for
-// buttons whose availability depends on backend state, such as stash actions.
-function setDisabled(selector, disabled) {
-	const element = $(selector);
-
-	if (element) {
-		element.disabled = disabled;
-	}
-}
-
-// Hachi and Fleet-backed bots render into the same status-card contract.
-// Backend adapters supply the values; this helper owns the shared UI treatment.
-function renderStatusCard(prefix, status) {
-	setText(`#${prefix}Status`, status.label);
-	setText(`#${prefix}Detail`, status.detail);
-	setDot(`#${prefix}Dot`, status.dot);
-}
-
-function renderCheckList(selector, checks) {
-	const container = $(selector);
-
-	if (!container) {
-		return;
-	}
-
-	container.replaceChildren(...checks.map(([label, ok, detail]) => {
-		const item = document.createElement("div");
-		item.className = "check-item";
-		const dot = document.createElement("span");
-		dot.className = `dot ${ok ? "good" : "warn"}`;
-		const text = document.createElement("span");
-		const strong = document.createElement("strong");
-		strong.textContent = label;
-		text.append(strong, `: ${detail}`);
-		item.append(dot, text);
-		return item;
-	}));
-}
-
-// Convert PM2's byte count into a compact memory label for the runtime card.
-function formatBytes(bytes) {
-	if (!bytes) {
-		return "0 MB";
-	}
-
-	return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function formatFileSize(bytes) {
-	if (!bytes) {
-		return "0 B";
-	}
-
-	const units = ["B", "KB", "MB", "GB"];
-	let value = Number(bytes) || 0;
-	let unitIndex = 0;
-
-	while (value >= 1024 && unitIndex < units.length - 1) {
-		value /= 1024;
-		unitIndex += 1;
-	}
-
-	return `${value.toFixed(unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
-}
-
-// Convert machine-ish statuses like "not-registered" into readable UI text.
-function formatStatusLabel(status) {
-	const text = String(status || "Unknown").trim();
-
-	if (!text) {
-		return "Unknown";
-	}
-
-	return text
-		.split(/[-_\s]+/)
-		.map(part => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
-		.join(" ");
-}
-
-// Shorten long install paths for the sidebar while keeping the most useful
-// right-hand portion visible, which usually contains the project folder name.
-function shortPath(filePath) {
-	if (!filePath) {
-		return "Not set";
-	}
-
-	if (filePath.length <= 44) {
-		return filePath;
-	}
-
-	return `...${filePath.slice(-41)}`;
-}
-
-function shortRemoteUrl(remoteUrl) {
-	if (!remoteUrl) {
-		return "origin not set";
-	}
-
-	const text = String(remoteUrl).trim().replace(/\.git$/u, "");
-	const githubMatch = text.match(/github\.com[:/](.+)$/u);
-	const label = githubMatch ? githubMatch[1] : text;
-
-	if (label.length <= 36) {
-		return label;
-	}
-
-	return `...${label.slice(-33)}`;
-}
-
-function repositoryRemoteLabel(repository) {
-	if (repository?.error) {
-		return "Repo: Unavailable";
-	}
-	if (!repository?.isGit) {
-		return "Repo: Not a Git checkout";
-	}
-
-	return `Repo: ${shortRemoteUrl(repository.originUrl)}`;
-}
-
-function repositoryBranchLabel(repository) {
-	if (repository?.error) {
-		return "Branch: Unavailable";
-	}
-	if (!repository?.isGit) {
-		return "Branch: Not available";
-	}
-
-	return `Branch: ${repository.currentBranch || "Unknown"}`;
-}
-
 function updateTargetLabel(updates) {
 	return updates?.updateTarget || state?.repository?.updateTarget || "origin/main";
 }
@@ -711,37 +270,6 @@ function updateMetaLabel(updates, repository) {
 	const branch = updates.currentBranch || repository?.currentBranch || "Unknown";
 	const target = updateTargetLabel(updates);
 	return `Last checked: ${checkedAt} | Branch: ${branch} | Target: ${target}`;
-}
-
-function hachiGenUpdateMetaLabel(update) {
-	if (!update?.checkedAt) {
-		return "Not checked";
-	}
-
-	const checkedAt = new Date(update.checkedAt).toLocaleString();
-	const assetSize = update.assetSize ? ` | Download size: ${formatFileSize(update.assetSize)}` : "";
-
-	return `Last checked: ${checkedAt}${assetSize}`;
-}
-
-function updateSummaryText(update) {
-	if (!update || update.status === "unchecked") {
-		return "Not checked";
-	}
-
-	if (update.status === "available" || update.updateAvailable || update.canInstall) {
-		return "Update available";
-	}
-
-	if (update.status === "current") {
-		return "Current";
-	}
-
-	if (update.status === "error") {
-		return "Needs attention";
-	}
-
-	return formatStatusLabel(update.status || "checked");
 }
 
 function hachiCurrentVersionLabel() {
@@ -1819,11 +1347,6 @@ function formatRemoteTestOutput(result) {
 	return lines.join("\n\n");
 }
 
-function pluralize(count, singular, plural = `${singular}s`) {
-	// Format simple count labels such as "1 file" vs "2 files".
-	return `${count} ${count === 1 ? singular : plural}`;
-}
-
 function renderSimpleList(selector, items, emptyText, renderItem) {
 	// Clear and rebuild a list from data. Callers provide renderItem so the
 	// same helper can render commits, empty states, or other simple rows.
@@ -2252,15 +1775,6 @@ function runSetupGuidePrimaryAction() {
 	runInlineAction(action);
 }
 
-function formatDateTime(value) {
-	// Convert an ISO timestamp into local time for compact status rows.
-	if (!value) {
-		return "Unknown";
-	}
-
-	return new Date(value).toLocaleString();
-}
-
 function describeProtectionItem(item) {
 	if (!item) {
 		return "Not checked";
@@ -2608,133 +2122,6 @@ function renderSanitizeSummary(report) {
 		item.append(detail);
 		return item;
 	});
-}
-
-function createModalSummary(text) {
-	// Modal summaries use the same spacing and text color no matter which
-	// feature opened the shared popup.
-	const summary = document.createElement("div");
-	summary.className = "modal-summary";
-	summary.textContent = text || "";
-	return summary;
-}
-
-function createModalDetails(details) {
-	// Confirmation prompts show their supporting notes as one consistent list.
-	const list = document.createElement("ul");
-	list.className = "modal-details";
-
-	for (const detail of details) {
-		const item = document.createElement("li");
-		item.textContent = detail;
-		list.append(item);
-	}
-
-	return list;
-}
-
-function createModalCheckbox({ checked = false, description = "", id = "modalCheckbox", label = "" } = {}) {
-	const wrapper = document.createElement("label");
-	wrapper.className = "modal-choice";
-
-	const input = document.createElement("input");
-	input.checked = Boolean(checked);
-	input.id = id;
-	input.type = "checkbox";
-	wrapper.append(input);
-
-	const body = document.createElement("span");
-	body.className = "modal-choice-body";
-
-	const title = document.createElement("strong");
-	title.textContent = label || "Enable option";
-	body.append(title);
-
-	if (description) {
-		const detail = document.createElement("span");
-		detail.textContent = description;
-		body.append(detail);
-	}
-
-	wrapper.append(body);
-	return wrapper;
-}
-
-function createModalSelect({ id, label, options = [] } = {}) {
-	const field = document.createElement("label");
-	field.className = "field";
-	const title = document.createElement("span");
-	title.textContent = label;
-	const select = document.createElement("select");
-	select.id = id;
-	for (const option of options) {
-		const element = document.createElement("option");
-		element.value = option.value;
-		element.textContent = option.label;
-		select.append(element);
-	}
-	field.append(title, select);
-	return field;
-}
-
-function createModalButton({ action, disabled = false, id, label, variant = "secondary" }) {
-	// The shared modal footer is rebuilt each time the popup opens. Buttons use
-	// the same data-action event routing as the rest of HachiGen.
-	const button = document.createElement("button");
-	button.className = `button ${variant}`;
-	button.disabled = disabled;
-	button.textContent = label;
-	button.type = "button";
-
-	if (action) {
-		button.dataset.action = action;
-	}
-
-	if (id) {
-		button.id = id;
-	}
-
-	decorateControlIcon(button, iconNameForControl(button));
-	return button;
-}
-
-function showSharedModal({ actions = [], content = [], meta, title }) {
-	// This is the one modal frame used for both review popups and confirmations.
-	// Callers provide the title, body nodes, and footer buttons they need.
-	const modal = $("#sharedModal");
-	const body = $("#sharedModalBody");
-	const footer = $("#sharedModalActions");
-
-	if (!modal || !body || !footer) {
-		return false;
-	}
-
-	setText("#sharedModalTitle", title || "Review");
-	setText("#sharedModalMeta", meta || "Review loaded");
-
-	body.replaceChildren(...content.filter(Boolean));
-	footer.replaceChildren(...actions.map(createModalButton));
-	modal.hidden = false;
-	return true;
-}
-
-function closeSharedModal() {
-	// Close the one shared popup and clear its dynamic body/footer content.
-	const modal = $("#sharedModal");
-	const body = $("#sharedModalBody");
-	const footer = $("#sharedModalActions");
-
-	if (modal) {
-		modal.hidden = true;
-	}
-
-	if (body) {
-		body.replaceChildren();
-	}
-
-	if (footer) {
-		footer.replaceChildren();
-	}
 }
 
 function renderSanitizeModal(report, selectedActionIds = null) {
@@ -3283,53 +2670,6 @@ function runDatabasePushFlow() {
 			title: "Push database to remote",
 			workingSummary: "Pushing the selected local database to the configured remote Hachi folder...",
 		});
-	});
-}
-
-function closeConfirmModal(confirmed) {
-	// Resolve the promise created by showConfirmModal(). This keeps each caller
-	// free to decide what happens after the themed confirmation closes.
-	const resolve = confirmationResolve;
-	confirmationResolve = null;
-
-	closeSharedModal();
-
-	if (resolve) {
-		resolve(confirmed);
-	}
-}
-
-function showConfirmModal({ checkbox = null, confirmText = "Confirm", details = [], meta, summary, title, variant = "warning" }) {
-	// Shared themed confirmation modal for every yes/no action. File/folder
-	// pickers still remain native Windows dialogs.
-	return new Promise(resolve => {
-		const checkboxNode = checkbox ? createModalCheckbox(checkbox) : null;
-		const checkboxInput = checkboxNode?.querySelector("input") || null;
-		confirmationResolve = confirmed => {
-			if (!checkbox) {
-				resolve(confirmed);
-				return;
-			}
-
-			resolve({
-				checked: Boolean(checkboxInput?.checked),
-				confirmed,
-			});
-		};
-		const opened = showSharedModal({
-			actions: [
-				{ action: "confirm-cancel", label: "Cancel", variant: "secondary" },
-				{ action: "confirm-accept", label: confirmText, variant },
-			],
-			content: [createModalSummary(summary), createModalDetails(details), checkboxNode],
-			meta: meta || "Review the action before continuing",
-			title: title || "Confirm action",
-		});
-
-		if (!opened) {
-			confirmationResolve = null;
-			resolve(false);
-		}
 	});
 }
 
@@ -4176,10 +3516,12 @@ async function runAction(label, action, options = {}) {
 		const result = await action();
 		// Additional bots must refresh through their selected deployment adapter.
 		// Pulling native state here would repaint Hachi over the external bot view.
-		if (selectedBotId === HACHI_BOT_ID) {
-			await refreshState();
-		} else {
-			await refreshFleetOverview();
+		if (!options.skipRefresh) {
+			if (selectedBotId === HACHI_BOT_ID) {
+				await refreshState();
+			} else {
+				await refreshFleetOverview();
+			}
 		}
 		if (options.toast !== false) {
 			toast(result?.message || `${label} complete.`);
@@ -4637,18 +3979,160 @@ function runInlineAction(action) {
 		return;
 	}
 
-	if (action === "update") {
-		runHachiUpdateFlow();
+	if (action === "show-setup") {
+		// Dashboard shortcut to the Hachi page.
+		showView("setup");
 		return;
 	}
 
-	if (action === "check-updates") {
+	if (action === "show-updates") {
+		// Dashboard shortcut to the Updates tab.
 		showView("updates");
-		runCombinedUpdateCheck();
 		return;
 	}
 
-	toast("No setup action is available yet.", "error", { label: "Setup guide" });
+	if (action === "show-database") {
+		// Dashboard shortcut to the Database tab.
+		showView("database");
+		return;
+	}
+
+	if (action === "generate-database-key") {
+		const protection = state?.database?.protection;
+		const keyReady = [`key-ready`, `direct-key`].includes(protection?.status);
+
+		if (!keyReady) {
+			runAction("Generate database key", () => api.prepareDatabaseProtection());
+			return;
+		}
+
+		showConfirmModal({
+			confirmText: "Rotate Key",
+			details: [
+				"HachiGen will create a safety backup before changing the key.",
+				"The encrypted database will be rekeyed and verified before the key file is replaced.",
+				"Managed backup encryption keys are rotated separately with Rotate Backups.",
+				"Stop Hachi before rotating the key so the database is not in use.",
+			],
+			meta: "Database key rotation",
+			summary: "Rotate the database encryption key?",
+			title: "Rotate database key?",
+			variant: "warning",
+		}).then(result => {
+			if (!result?.confirmed) {
+				toast("Database key rotation canceled.");
+				return;
+			}
+
+			runAction("Rotate database key", () => api.rotateDatabaseKey({ rotateBackups: false }))
+				.then(actionResult => {
+					if (actionResult?.ok) {
+						refreshCurrentDatabaseViewer();
+					}
+				});
+		});
+		return;
+	}
+
+	if (action === "confirm-cancel") {
+		closeConfirmModal(false);
+		return;
+	}
+
+	if (action === "confirm-accept") {
+		closeConfirmModal(true);
+		return;
+	}
+
+	if (action === "apply-sanitize") {
+		// Collect only the checked items from the modal. Unchecked findings stay
+		// untouched, even if they are technically cleanable.
+		const actionIds = selectedSanitizeActionIds();
+
+		if (!actionIds.length) {
+			toast("No cleanable database findings selected.", "error", { label: "Database sanitation" });
+			return;
+		}
+
+		showConfirmModal({
+			confirmText: "Clean Selected",
+			details: [
+				`${pluralize(actionIds.length, "database issue group")} selected.`,
+				"HachiGen will create a backup before changing the database.",
+			],
+			meta: "Database sanitation confirmation",
+			summary: "Clean the selected database issue groups?",
+			title: "Confirm database sanitation",
+			variant: "warning",
+		}).then(confirmed => {
+			if (!confirmed) {
+				// The shared modal temporarily swaps the review for this final
+				// confirmation, so restore the review when the user backs out.
+				renderSanitizeModal(sanitizeReport, actionIds);
+				toast("Database sanitation canceled.");
+				return;
+			}
+
+			// Cleanup creates a pre-sanitize backup before running selected fixes.
+			runAction("Clean database", () => api.applyDatabaseSanitation(actionIds))
+				.then(result => {
+					if (result?.ok) {
+						hideSanitizeModal();
+						sanitizeReport = result;
+						renderSanitizeSummary(result);
+						refreshCurrentDatabaseViewer();
+					}
+				});
+		});
+		return;
+	}
+
+	if (action === "deploy") {
+		runAction("Deploy commands", () => api.deployCommands());
+		return;
+	}
+
+	if (action === "start") {
+		runAction("Start Hachi", () => api.startBot());
+		return;
+	}
+
+	if (action === "stop") {
+		runAction("Stop Hachi", () => api.stopBot());
+		return;
+	}
+
+	if (action === "restart") {
+		runAction("Restart Hachi", () => api.restartBot());
+		return;
+	}
+
+	if (action === "refresh") {
+		// Manual state refresh without changing anything.
+		runAction("Refresh", () => (externalDeployment ? refreshFleetOverview() : refreshState()).then(() => ({ message: "State refreshed." })));
+		return;
+	}
+
+	if (action === "refresh-logs") {
+		// Kept for compatibility if a refresh-logs button is reintroduced later.
+		runAction("Refresh logs", () => refreshLogs().then(() => ({ message: "Logs refreshed." })));
+		return;
+	}
+
+	if (action === "clear-pm2-logs") {
+		clearPm2LogWindow();
+		return;
+	}
+
+	if (action === "clear-hachigen-logs") {
+		clearHachiGenLogWindow();
+		return;
+	}
+
+	if (action === "open-folder") {
+		// Opens the selected install folder in File Explorer.
+		runAction("Open folder", () => externalDeployment ? api.openFleetDeploymentFolder(externalDeployment.id) : api.openInstallFolder());
+	}
 }
 
 function handleAction(event) {
@@ -4662,6 +4146,90 @@ function handleAction(event) {
 
 	const action = button.dataset.action;
 	const externalDeployment = selectedBotId !== HACHI_BOT_ID ? selectedFleetDeployment() : null;
+
+	const databaseActionHandled = window.HachiGenDatabaseActions.handle(action, button, {
+		api,
+		closeSharedModal,
+		confirmDatabaseMigration,
+		getDatabaseSort: () => databaseSort,
+		getDatabaseView: () => databaseView,
+		getRestoreBackupId: () => $("#fleetRestoreBackupSelect")?.value || "",
+		hachiBotId: HACHI_BOT_ID,
+		hideSanitizeModal,
+		loadDatabaseViewer,
+		refreshCurrentDatabaseViewer,
+		renderSanitizeModal,
+		runAction,
+		runDatabaseBackupFlow,
+		runDatabasePullFlow,
+		runDatabasePushFlow,
+		runDatabaseRestoreFlow,
+		selectedBotId,
+		setDatabaseSort,
+		showConfirmModal,
+		showDatabaseBackupTransferModal,
+		toast,
+	});
+	if (databaseActionHandled) {
+		return;
+	}
+	const testingActionHandled = window.HachiGenTestingActions.handle(action, button, {
+		api,
+		focusTestingName: () => $("#testingProfileForm input[name=\"name\"]")?.focus(),
+		getFleetState: () => fleetState,
+		getSelectedBotId: () => selectedBotId,
+		getSelectedTestingProfileId: () => selectedTestingProfileId,
+		getTestingDeploymentId: () => $("#testingDeploymentSelect")?.value,
+		getTestingProfileId: () => $("#testingIdentitySelect")?.value,
+		getTestingProfiles: () => testingProfiles,
+		refreshFleet,
+		refreshTestingProfiles,
+		renderFleet,
+		renderTestingProfileEditor,
+		renderTestingProfiles,
+		renderTestingRunner,
+		runAction,
+		setTestingOutput: value => setText("#testingRunOutput", value),
+		showConfirmModal,
+	});
+	if (testingActionHandled) {
+		return;
+	}
+	const diagnosticsActionHandled = window.HachiGenDiagnosticsActions.handle(action, button, {
+		api,
+		getDiagnosticsState: () => diagnosticsState,
+		hachiBotId: HACHI_BOT_ID,
+		loadDiagnostics,
+		refreshFleetOverview,
+		renderDiagnostics,
+		runAction,
+		selectedBotId,
+		setDiagnosticsState: value => {
+			diagnosticsState = value;
+		},
+		setSupportBundleSummary: value => setText("#supportBundleSummary", value),
+	});
+	if (diagnosticsActionHandled) {
+		return;
+	}
+	const updateActionHandled = window.HachiGenUpdatesActions.handle(action, button, {
+		api,
+		closeHachiGenUpdateWizard,
+		getState: () => state,
+		renderHachiGenUpdate,
+		runAction,
+		runCombinedUpdateCheck,
+		runHachiUpdateFlow,
+		setState: nextState => {
+			state = nextState;
+		},
+		showHachiGenUpdateWizard,
+		showView,
+		startHachiGenUpdateWizard,
+	});
+	if (updateActionHandled) {
+		return;
+	}
 	if (externalDeployment && action === "save-remote-settings") {
 		runAction("Save remote settings", () => saveExternalRemoteSettings(externalDeployment));
 		return;
@@ -4727,121 +4295,6 @@ function handleAction(event) {
 				const result = await api.updateFleetDeployment(externalDeployment.id);
 				await refreshFleetOverview();
 				return result;
-			});
-		});
-		return;
-	}
-
-	if (action === "new-testing-profile") {
-		renderTestingProfileEditor(null);
-		$("#testingProfileForm input[name=\"name\"]")?.focus();
-		return;
-	}
-
-	if (action === "edit-testing-profile") {
-		renderTestingProfileEditor(testingProfiles.find(profile => profile.id === button.dataset.itemId) || null);
-		return;
-	}
-
-	if (action === "copy-testing-secret") {
-		if (!selectedTestingProfileId) return;
-		runAction("Copy testing credential", () => api.copyTestingSecret(selectedTestingProfileId, button.dataset.secretField));
-		return;
-	}
-
-	if (action === "delete-testing-profile") {
-		if (!selectedTestingProfileId) return;
-		const profile = testingProfiles.find(item => item.id === selectedTestingProfileId);
-		showConfirmModal({
-			confirmText: "Delete Identity",
-			meta: "This removes its locally protected credentials",
-			summary: `${profile?.name || "This testing identity"} will be permanently removed from this computer.`,
-			title: "Delete testing identity?",
-			variant: "danger",
-		}).then(confirmed => {
-			if (!confirmed) return;
-			runAction("Delete testing identity", () => api.deleteTestingProfile(selectedTestingProfileId)).then(result => {
-				if (!result) return;
-				renderTestingProfiles(result.profiles);
-				renderTestingProfileEditor(null);
-			});
-		});
-		return;
-	}
-
-	if (action === "refresh-testing-run") {
-		runAction("Refresh testing process", async () => {
-			await refreshFleet();
-			return refreshTestingProfiles();
-		});
-		return;
-	}
-
-	if (action === "reapprove-testing-profile") {
-		const deploymentId = $("#testingDeploymentSelect")?.value;
-		const deployment = fleetState?.deployments?.find(item => item.id === deploymentId);
-		const definition = fleetState?.botTypes?.find(item => item.id === deployment?.botTypeId);
-		showConfirmModal({
-			confirmText: "Validate & Approve",
-			details: [
-				`Local repository: ${deployment?.installPath || "Not found"}`,
-				`Requested capabilities: ${Object.entries(definition?.capabilities || {}).filter(([, enabled]) => enabled).map(([name]) => name).join(", ") || "Status only"}`,
-			],
-			meta: "Local testing profile review",
-			summary: "HachiGen will validate the local source repository before approving the changed bot profile for testing.",
-			title: `Reapprove ${deployment?.name || "bot"} for testing?`,
-			variant: "warning",
-		}).then(confirmed => {
-			if (!confirmed || !deployment) return;
-			runAction("Reapprove local testing profile", async () => {
-				renderFleet(await api.reapproveFleetDeployment(deployment.id));
-				renderTestingRunner();
-				return { message: "Local testing profile validated and reapproved." };
-			});
-		});
-		return;
-	}
-
-	if (action === "start-testing-bot") {
-		const deploymentId = $("#testingDeploymentSelect")?.value;
-		const botTypeId = fleetState?.deployments?.find(item => item.id === deploymentId)?.botTypeId || selectedBotId;
-		const profileId = $("#testingIdentitySelect")?.value;
-		runAction("Start testing bot", () => api.startTestingBot(botTypeId, profileId)).then(result => {
-			if (result) renderTestingRunner(result.runs);
-		});
-		return;
-	}
-
-	if (action === "stop-testing-bot") {
-		const deploymentId = $("#testingDeploymentSelect")?.value;
-		const botTypeId = fleetState?.deployments?.find(item => item.id === deploymentId)?.botTypeId || selectedBotId;
-		runAction("Stop testing bot", () => api.stopTestingBot(botTypeId)).then(result => {
-			if (result) renderTestingRunner(result.runs);
-		});
-		return;
-	}
-
-	if (action === "reset-testing-commands") {
-		const deploymentId = $("#testingDeploymentSelect")?.value;
-		const botTypeId = fleetState?.deployments?.find(item => item.id === deploymentId)?.botTypeId || selectedBotId;
-		const profileId = $("#testingIdentitySelect")?.value;
-		const deployment = fleetState?.deployments?.find(item => item.id === deploymentId);
-		const profile = testingProfiles.find(item => item.id === profileId);
-		showConfirmModal({
-			confirmText: "Delete & Redeploy",
-			details: [
-				"All global commands owned by the selected test application will be deleted.",
-				"Guild commands will be deleted from its current guilds, then the selected bot's approved deployment scripts will run with test credentials.",
-				"Production credentials and production commands are not used.",
-			],
-			meta: `${deployment?.name || "Selected bot"} · ${profile?.name || "Selected test identity"}`,
-			summary: "Reset commands registered to this shared testing application?",
-			title: "Reset test commands?",
-			variant: "warning",
-		}).then(confirmed => {
-			if (!confirmed) return;
-			runAction("Reset test commands", () => api.resetTestingCommands(botTypeId, profileId)).then(result => {
-				if (result) setText("#testingRunOutput", result.message || "Test commands reset.");
 			});
 		});
 		return;
@@ -5200,37 +4653,6 @@ function handleAction(event) {
 		return;
 	}
 
-	if (action === "check-all-updates") {
-		showView("updates");
-		runCombinedUpdateCheck();
-		return;
-	}
-
-	if (action === "refresh-diagnostics") {
-		runAction("Refresh diagnostics", selectedBotId === HACHI_BOT_ID ? loadDiagnostics : refreshFleetOverview);
-		return;
-	}
-
-	if (action === "copy-diagnostic-info") {
-		runAction("Copy diagnostic info", () => api.copyDiagnosticInfo(selectedBotId === HACHI_BOT_ID ? "" : selectedBotId));
-		return;
-	}
-
-	if (action === "export-support-bundle") {
-		runAction("Export diagnostics bundle", async () => {
-			const result = await api.exportSupportBundle();
-
-			if (result?.ok) {
-				diagnosticsState = result.diagnostics || diagnosticsState;
-				renderDiagnostics(diagnosticsState);
-				setText("#supportBundleSummary", result.bundlePath || result.message || "Diagnostics bundle exported.");
-			}
-
-			return result;
-		});
-		return;
-	}
-
 	if (action === "export-runtime-archive") {
 		showConfirmModal({
 			confirmText: "Export Runtime Archive",
@@ -5285,11 +4707,6 @@ function handleAction(event) {
 				return result;
 			});
 		})).catch(error => toast(actionErrorMessage("Review runtime transfer", error), "error", { label: "Review runtime transfer" }));
-		return;
-	}
-
-	if (action === "open-hachigen-log-folder") {
-		runAction("Open HachiGen log folder", () => api.openHachiGenLogFolder());
 		return;
 	}
 
@@ -5376,58 +4793,6 @@ function handleAction(event) {
 		return;
 	}
 
-	if (action === "update") {
-		runHachiUpdateFlow();
-		return;
-	}
-
-	if (action === "update-hachi") {
-		runHachiUpdateFlow();
-		return;
-	}
-
-	if (action === "check-hachigen-update") {
-		if (state?.hachiGenUpdate?.canInstall) {
-			showHachiGenUpdateWizard();
-			return;
-		}
-
-		runAction("Check HachiGen updates", async () => {
-			const update = await api.checkHachiGenUpdates();
-			state = { ...(state || {}), hachiGenUpdate: update };
-			renderHachiGenUpdate(update);
-			return update;
-		});
-		return;
-	}
-
-	if (action === "hachigen-update-start") {
-		startHachiGenUpdateWizard();
-		return;
-	}
-
-	if (action === "hachigen-update-close") {
-		closeHachiGenUpdateWizard();
-		return;
-	}
-
-	if (action === "open-hachigen-release") {
-		runAction("Open HachiGen releases", () => api.openHachiGenRelease());
-		return;
-	}
-
-	if (action === "restore-stash") {
-		// Apply the active HachiGen stash without deleting it.
-		runAction("Restore changes", () => api.restoreStashedChanges());
-		return;
-	}
-
-	if (action === "delete-stash") {
-		// Permanently drop the active HachiGen stash.
-		runAction("Delete changes", () => api.deleteStashedChanges());
-		return;
-	}
-
 	if (action === "show-setup") {
 		// Dashboard shortcut to the Hachi page.
 		showView("setup");
@@ -5443,15 +4808,6 @@ function handleAction(event) {
 	if (action === "show-database") {
 		// Dashboard shortcut to the Database tab.
 		showView("database");
-		return;
-	}
-
-	if (action === "sort-database-column") {
-		// Clicking a viewer column toggles ascending/descending sort in SQLite.
-		const column = button.dataset.column || "";
-		const direction = databaseSort.column === column && databaseSort.direction === "asc" ? "desc" : "asc";
-		setDatabaseSort({ column, direction });
-		loadDatabaseViewer(databaseView?.selectedTable, databaseSort);
 		return;
 	}
 
@@ -5492,133 +4848,6 @@ function handleAction(event) {
 		return;
 	}
 
-	if (action === "rotate-database-backups") {
-		showConfirmModal({
-			confirmText: "Rotate Backups",
-			details: [
-				"Plaintext backups will be encrypted with the current database key.",
-				"Encrypted backups that already use the current key will be verified and tagged.",
-				"Backups that need an older key will be skipped; keep old key backups if you still need those restore points.",
-			],
-			meta: "Database backup key maintenance",
-			summary: "Rotate backup encryption to the current database key where possible?",
-			title: "Rotate database backups?",
-			variant: "warning",
-		}).then(confirmed => {
-			if (!confirmed) {
-				toast("Database backup rotation canceled.");
-				return;
-			}
-
-			runAction("Rotate database backups", () => api.rotateDatabaseBackups());
-		});
-		return;
-	}
-
-	if (action === "rotate-fleet-backups") {
-		showConfirmModal({
-			confirmText: "Rotate Backups",
-			details: [
-				"Each HachiGen-managed backup will receive a new independent encryption key.",
-				"Backup contents and retention are unchanged.",
-				"A failed vault or file commit restores the previous protected key.",
-			],
-			meta: "Selected bot backup key maintenance",
-			summary: "Rotate encryption keys for this installation's managed backups?",
-			title: "Rotate database backup keys?",
-			variant: "warning",
-		}).then(confirmed => {
-			if (confirmed) runAction("Rotate database backups", () => api.rotateFleetBackupKeys(selectedBotId));
-		});
-		return;
-	}
-
-	if (action === "verify-database-protection") {
-		runAction("Verify database protection", () => api.verifyDatabaseProtection());
-		return;
-	}
-
-	if (action === "export-database-key-backup") {
-		showConfirmModal({
-			confirmText: "Export Key",
-			details: [
-				"This writes a copy of the database key to a file you choose.",
-				"Anyone with this key and the encrypted database can decrypt it.",
-				"Store the backup in a password manager, offline drive, or another protected location.",
-			],
-			meta: "Database key recovery",
-			summary: "Export a recovery copy of the database key?",
-			title: "Export database key backup?",
-			variant: "warning",
-		}).then(confirmed => {
-			if (!confirmed) {
-				toast("Database key backup export canceled.");
-				return;
-			}
-
-			runAction("Export database key backup", () => api.exportDatabaseKeyBackup(selectedBotId === HACHI_BOT_ID ? "" : selectedBotId));
-		});
-		return;
-	}
-
-	if (action === "backup-database") {
-		showDatabaseBackupTransferModal();
-		return;
-	}
-
-	if (action === "restore-database") {
-		runDatabaseRestoreFlow();
-		return;
-	}
-
-	if (action === "database-transfer-close") {
-		closeSharedModal();
-		return;
-	}
-
-	if (action === "database-transfer-backup") {
-		closeSharedModal();
-		runDatabaseBackupFlow();
-		return;
-	}
-
-	if (action === "database-transfer-restore") {
-		const selectedBackupId = $("#fleetRestoreBackupSelect")?.value || "";
-		closeSharedModal();
-		runDatabaseRestoreFlow(selectedBackupId);
-		return;
-	}
-
-	if (action === "database-transfer-pull") {
-		closeSharedModal();
-		runDatabasePullFlow();
-		return;
-	}
-
-	if (action === "database-transfer-push") {
-		closeSharedModal();
-		runDatabasePushFlow();
-		return;
-	}
-
-	if (action === "refresh-database-viewer") {
-		// Reload the selected table without changing any database rows.
-		loadDatabaseViewer(databaseView?.selectedTable, databaseSort);
-		return;
-	}
-
-	if (action === "migrate-database") {
-		// Safe migration confirms through the shared HachiGen prompt.
-		confirmDatabaseMigration(false);
-		return;
-	}
-
-	if (action === "force-migrate-database") {
-		// Force migration confirms through the same prompt with danger styling.
-		confirmDatabaseMigration(true);
-		return;
-	}
-
 	if (action === "confirm-cancel") {
 		closeConfirmModal(false);
 		return;
@@ -5626,25 +4855,6 @@ function handleAction(event) {
 
 	if (action === "confirm-accept") {
 		closeConfirmModal(true);
-		return;
-	}
-
-	if (action === "sanitize-database") {
-		// Review the database first. The modal explains what can be cleaned
-		// before anything is changed on disk.
-		// The review result is saved so the Database tab can keep showing it.
-		runAction("Sanitize database", () => api.reviewDatabaseSanitation())
-			.then(result => {
-				if (result?.ok) {
-					renderSanitizeModal(result);
-					refreshCurrentDatabaseViewer();
-				}
-			});
-		return;
-	}
-
-	if (action === "sanitize-close") {
-		hideSanitizeModal();
 		return;
 	}
 
@@ -5809,7 +5019,7 @@ async function init() {
 
 // Packaged smoke mode calls this after the page loads. It exercises shared
 // navigation and verifies the controls needed by the selected-bot workflows.
-window.__runHachiGenUiSmoke = () => {
+window.__runHachiGenUiSmoke = async () => {
 	const checks = [
 		["global bot selector", Boolean($("#globalBotSelect"))],
 		["shared configuration form", Boolean($("#configForm") && $("#externalConfigurationFields"))],
@@ -5824,6 +5034,37 @@ window.__runHachiGenUiSmoke = () => {
 		checks.push([`${view} navigation`, Boolean($(`[data-view-panel="${view}"]`)?.classList.contains("active"))]);
 	}
 	showView("dashboard");
+
+	const confirmation = showConfirmModal({
+		confirmText: "Confirm",
+		details: ["Smoke confirmation detail"],
+		meta: "Smoke workflow",
+		summary: "Confirm the packaged renderer workflow?",
+		title: "Smoke confirmation",
+	});
+	checks.push(["confirmation modal", $("#sharedModal")?.hidden === false && $all("#sharedModalActions .button").length === 2]);
+	closeConfirmModal(true);
+	checks.push(["confirmation resolves", await confirmation === true]);
+
+	showDatabaseBackupTransferModal();
+	checks.push([
+		"database backup workflow",
+		$("#sharedModalTitle")?.textContent === "Backup / Transfer Database" &&
+			$("[data-action=\"database-transfer-backup\"]") !== null,
+	]);
+	closeSharedModal();
+
+	const completed = await runAction("Smoke action", async () => ({ message: "Smoke action complete." }), {
+		skipRefresh: true,
+		toast: false,
+	});
+	const failed = await runAction("Smoke failure", async () => {
+		throw new Error("Expected smoke failure");
+	}, { returnError: true, skipRefresh: true });
+	checks.push(["action workflow", completed?.message === "Smoke action complete."]);
+	checks.push(["action error workflow", failed?.ok === false && failed.message.includes("Expected smoke failure")]);
+	busy = false;
+
 	const failures = checks.filter(([, passed]) => !passed).map(([name]) => name);
 	return { checks: checks.length, failures, ok: failures.length === 0 };
 };

@@ -2,6 +2,19 @@ HachiGen Patch Notes
 
 These notes are written for people running the HachiGen desktop manager. For the full developer history, see [CHANGELOG.md](https://github.com/FearlessKenji/HachiGen/blob/main/CHANGELOG.md).
 
+# Unreleased
+
+- Fixed installed HachiGen failing to read Paldeck and other Fleet databases. The fix also covers isolated testing databases and database snapshot backups.
+- Improved database-tool reliability over Windows SSH connections.
+- Runtime archive restores now put already-replaced files back if a later file cannot be restored.
+- Failed Hachi updates now return to the previous version and reinstall its dependencies instead of leaving a partially updated installation.
+- Settings and profile files are written more safely, and HachiGen no longer grants unrequested browser permissions.
+- Updated installer and dependency tooling, including multiple security fixes.
+- Reorganized HachiGen's internal interface and backend helpers to make future fixes safer. Existing screens and workflows are unchanged.
+- Database, update, backup, and runtime operations now wait for one another instead of overlapping.
+- Commands that time out now stop their whole child-process tree, reducing orphaned installer or PM2 helper processes.
+- Unsigned Windows releases remain supported, with GitHub provenance and SHA-256 checksums available for verification. Failed package tests retain diagnostic output for maintainers.
+
 # v1.3.0 - 2026-11-09
 
 - Database backups and runtime exports now capture a consistent SQLite snapshot. Before restoring or transferring data, encrypting a database, or rotating its key, HachiGen confirms the destination bot has stopped; the operation is canceled if the stop cannot be verified. Local and remote Hachi transfer safety backups are now stored under the correct installation.

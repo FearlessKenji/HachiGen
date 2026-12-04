@@ -740,7 +740,15 @@ async function applyCleanActions(db, actionIds) {
 async function main() {
 	// manager.js pipes one JSON request with action, dbPath, root, and optional
 	// actionIds. The argv fallback keeps older launchers working.
-	const stdinText = process.stdin.isTTY ? "" : fs.readFileSync(0, "utf8").trim();
+	// SSH pipes can be non-blocking on Windows; synchronous reads may throw EAGAIN.
+	let stdinText = "";
+	if (!process.stdin.isTTY) {
+		process.stdin.setEncoding("utf8");
+		for await (const chunk of process.stdin) {
+			stdinText += chunk;
+		}
+	}
+	stdinText = stdinText.trim();
 	const requestText = stdinText || process.argv[2] || "{}";
 	const request = JSON.parse(requestText);
 	// Read-only Fleet viewers need only the bot's connection adapter. Hachi's
