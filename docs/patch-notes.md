@@ -2,7 +2,7 @@ HachiGen Patch Notes
 
 These notes are written for people running the HachiGen desktop manager. For the full developer history, see [CHANGELOG.md](https://github.com/FearlessKenji/HachiGen/blob/main/CHANGELOG.md).
 
-# Unreleased
+# v1.4.0 - 2026-12-04
 
 - Fixed installed HachiGen failing to read Paldeck and other Fleet databases. The fix also covers isolated testing databases and database snapshot backups.
 - Improved database-tool reliability over Windows SSH connections.

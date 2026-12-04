@@ -2,7 +2,7 @@
 
 Notable changes to HachiGen are documented here.
 
-## Unreleased
+## v1.4.0 - 2026-12-04
 
 - Stage both database workers outside `app.asar` for local Fleet production/testing viewers and snapshot backups, fixing packaged Paldeck database access. Added execution coverage for both generic SQLite and approved bot adapters.
 - Stream database-worker requests asynchronously to avoid `EAGAIN` on non-blocking Windows SSH input.
