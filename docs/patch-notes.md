@@ -14,6 +14,7 @@ These notes are written for people running the HachiGen desktop manager. For the
 - Database, update, backup, and runtime operations now wait for one another instead of overlapping.
 - Commands that time out now stop their whole child-process tree, reducing orphaned installer or PM2 helper processes.
 - Unsigned Windows releases remain supported, with GitHub provenance and SHA-256 checksums available for verification. Failed package tests retain diagnostic output for maintainers.
+- Updated build dependencies to resolve the latest reported audit advisory.
 
 # v1.3.0 - 2026-11-09
 

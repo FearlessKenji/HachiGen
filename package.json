@@ -104,8 +104,12 @@
     "yaml": "^2.9.1"
   },
   "overrides": {
-    "minimatch@9": "11.0.10",
-    "minimatch@10": "11.0.10",
+    "@electron/asar": "4.3.4",
+    "app-builder-lib": {
+      "minimatch": "11.0.10"
+    },
+    "glob": "14.0.6",
+    "minimatch": "11.0.10",
     "tar": "8.1.2"
   }
 }

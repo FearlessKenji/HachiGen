@@ -18,6 +18,7 @@ Notable changes to HachiGen are documented here.
 - Terminated complete child-process trees on command timeout, including Windows `taskkill /T /F` handling and POSIX process groups.
 - Split database and testing action routing out of the renderer controller and expanded packaged UI smoke coverage with real confirmation, modal, success, and error workflows.
 - Added Node/npm engine metadata and failure diagnostics for Windows CI. Release builds support optional Windows Authenticode signing with free GitHub build-provenance attestations as the default integrity path.
+- Applied the current patched Electron ASAR, Glob, and Minimatch override chain after a newly published audit advisory, and verified the Windows package build.
 
 ## v1.3.0 - 2026-11-09
 
