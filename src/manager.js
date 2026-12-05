@@ -5,7 +5,6 @@ const os = require("node:os");
 const crypto = require("node:crypto");
 const childProcess = require("node:child_process");
 const https = require("node:https");
-const zlib = require("node:zlib");
 const YAML = require("yaml");
 const { Buffer } = require("node:buffer");
 const { URL } = require("node:url");
@@ -15,6 +14,7 @@ const {
 	redactHachiGenLogText,
 } = require("./hachigenLogger.js");
 const { commandExists, run } = require("./shell.js");
+const { assertBackupRecord } = require("./contracts.js");
 const {
 	flattenConfigValues,
 	formatEnvValue,
@@ -24,6 +24,48 @@ const {
 	setConfigValue,
 	updateDotEnvContent,
 } = require("./configuration.js");
+const {
+	ensureDir,
+	fileExists,
+	isPathInside,
+	parseJsonText,
+	readJson,
+	safeDiagnosticFileName,
+	sha256Buffer,
+	writeJsonFile,
+} = require("./filesystem.js");
+const {
+	RUNTIME_ARCHIVE_EXCLUDED_DIRECTORIES,
+	RUNTIME_ARCHIVE_EXCLUDED_FILES,
+	RUNTIME_ARCHIVE_FORMAT,
+	assertSafeRelativeArchivePath,
+	collectLocalProjectFiles,
+	databaseArchivePaths,
+	databaseSnapshotArchiveEntry,
+	findProjectEnvironmentReference,
+	normalizeArchivePath,
+	readRuntimeArchiveManifest,
+} = require("./runtime-archive.js");
+const {
+	DEFAULT_REMOTE_SETTINGS,
+	assertSshPrivateKeyFile,
+	expandWindowsEnv,
+	gitShellCommand,
+	normalizeRemoteSettings,
+	normalizeRemoteTestState,
+	parseJsonResult,
+	quotePosix,
+	quoteRemotePath,
+	remoteConnectionLabel,
+	sanitizeShellLogEntry,
+	shouldShowShellEntryInUi,
+	validateRemoteSettings,
+} = require("./remote.js");
+const {
+	MutationQueue,
+	installMutationSerialization,
+} = require("./operation-lock.js");
+const { loadScriptAsset } = require("./script-assets.js");
 const {
 	loadBotDefinitions,
 	normalizeDeployment,
@@ -47,7 +89,6 @@ const HACHIGEN_RELEASE_TAG_PREFIX = "hachigen-v";
 const HACHIGEN_RELEASE_API = "https://api.github.com/repos/FearlessKenji/HachiGen/releases?per_page=50";
 const HACHIGEN_RELEASES_URL = "https://github.com/FearlessKenji/HachiGen/releases";
 const HACHIGEN_ASSET_NAME = "HachiGen.exe";
-const DEFAULT_SSH_PORT = 22;
 const DIAGNOSTIC_RUNTIME_LOG_LIMIT = 5;
 const DIAGNOSTIC_RUNTIME_LOG_MAX_BYTES = 256 * 1024;
 const DIAGNOSTIC_PM2_LOG_LINES = 240;
@@ -132,33 +173,6 @@ const MIN_NODE_VERSION = {
 // without confusing them with the user's own manual Git stashes.
 const HACHIGEN_STASH_PREFIX = "HachiGen auto-stash before update";
 
-const DEFAULT_REMOTE_SETTINGS = {
-	host: "",
-	username: "",
-	sshKeyPath: "",
-	portMode: "default",
-	port: DEFAULT_SSH_PORT,
-	remotePath: "",
-	pm2Name: PROCESS_NAME,
-};
-const RUNTIME_ARCHIVE_FORMAT = "hachigen-runtime-archive-v1";
-const RUNTIME_ARCHIVE_EXCLUDED_DIRECTORIES = new Set([
-	".cache",
-	".codex",
-	".git",
-	".next",
-	"build",
-	"coverage",
-	"dist",
-	"exports",
-	"logs",
-	"node_modules",
-	"tmp",
-]);
-const RUNTIME_ARCHIVE_EXCLUDED_FILES = new Set([
-	".DS_Store",
-]);
-
 // Values stored in the .env file. These are secrets or API/client IDs.
 const ENV_FIELDS = [
 	"TOKEN",
@@ -231,12 +245,6 @@ const SQLITE_HEADER = Buffer.from([
 // External Node cannot reliably execute files inside a packaged app.asar.
 const DATABASE_WORKER_FILE = "database-worker.js";
 const SQLITE_VIEWER_WORKER_FILE = "sqlite-viewer-worker.js";
-
-// Check whether a file or folder exists. This tiny wrapper keeps the rest of
-// the file readable when many validation steps ask "does this path exist?".
-function fileExists(filePath) {
-	return fs.existsSync(filePath);
-}
 
 // Decide whether a config value should count as incomplete. Blank strings and
 // template placeholders both mean the user still needs to fill that field in.
@@ -317,26 +325,12 @@ function buildConfigValuesForSave(values) {
 
 // Create a directory and any missing parent folders. This makes writes safe
 // even when the selected install folder is brand new.
-function ensureDir(dirPath) {
-	fs.mkdirSync(dirPath, { recursive: true });
-}
-
-// Default callback used when HachiManager is created without a visible window,
-// such as during future tests or command-line experiments.
 function noop() {
 	return undefined;
 }
 
 // Read JSON safely. Missing or invalid files return the fallback so a damaged
 // local config can be shown as "needs attention" instead of crashing HachiGen.
-function readJson(filePath, fallback = null) {
-	try {
-		return JSON.parse(fs.readFileSync(filePath, "utf8"));
-	} catch {
-		return fallback;
-	}
-}
-
 function packageDependencyNames(packageJson) {
 	return Object.keys(packageJson?.dependencies || {}).sort();
 }
@@ -350,14 +344,6 @@ function missingPackageDependencies(root, packageJson) {
 			return true;
 		}
 	});
-}
-
-function parseJsonText(text, fallback = {}) {
-	try {
-		return JSON.parse(String(text || ""));
-	} catch {
-		return fallback;
-	}
 }
 
 function buildEnvLines(merged, currentEnv = {}) {
@@ -560,21 +546,6 @@ function readTextFileTail(filePath, maxBytes = DIAGNOSTIC_RUNTIME_LOG_MAX_BYTES)
 	}
 }
 
-function safeDiagnosticFileName(value, fallback = "log.txt") {
-	const baseName = path.basename(String(value || "").trim())
-		.split("")
-		.map(char => (char.charCodeAt(0) < 32 || "<>:\"/\\|?*".includes(char) ? "_" : char))
-		.join("")
-		.replace(/^\.+$/u, "");
-
-	return (baseName || fallback).slice(0, 80);
-}
-
-function writeJsonFile(filePath, value) {
-	ensureDir(path.dirname(filePath));
-	fs.writeFileSync(filePath, `${JSON.stringify(value, null, "\t")}\n`, "utf8");
-}
-
 function removeLocalDatabaseSidecars(databasePath) {
 	for (const sidecar of [`${databasePath}-wal`, `${databasePath}-shm`, `${databasePath}-journal`]) {
 		if (fileExists(sidecar)) {
@@ -583,235 +554,12 @@ function removeLocalDatabaseSidecars(databasePath) {
 	}
 }
 
-function sha256Buffer(buffer) {
-	const hash = crypto.createHash("sha256");
-	hash.update(buffer);
-	return hash.digest("hex");
-}
-
 function supportBundleStamp(date = new Date()) {
 	return date.toISOString().replace(/\D/gu, "").slice(0, 14);
 }
 
 function runtimeArchiveStamp(date = new Date()) {
 	return date.toISOString().replace(/\D/gu, "").slice(0, 14);
-}
-
-function normalizeArchivePath(value) {
-	return String(value || "").replace(/\\/gu, "/").replace(/^\/+/u, "");
-}
-
-function assertSafeRelativeArchivePath(value, label = "archive path") {
-	const normalized = normalizeArchivePath(value);
-
-	if (!normalized || normalized.split("/").some(part => !part || part === "." || part === "..")) {
-		throw new Error(`Invalid ${label}: ${value || "empty"}.`);
-	}
-
-	return normalized;
-}
-
-function isPathInside(root, filePath) {
-	const relative = path.relative(path.resolve(root), path.resolve(filePath));
-	return !relative.startsWith("..") && !path.isAbsolute(relative);
-}
-
-function isRuntimeArchiveExcludedDirectory(name) {
-	return RUNTIME_ARCHIVE_EXCLUDED_DIRECTORIES.has(String(name || "").toLowerCase());
-}
-
-function isRuntimeArchiveExcludedFile(name) {
-	return RUNTIME_ARCHIVE_EXCLUDED_FILES.has(String(name || ""));
-}
-
-function isSensitiveRuntimeArchivePath(relativePath) {
-	const normalized = normalizeArchivePath(relativePath).toLowerCase();
-	return normalized === ".env" ||
-		normalized.endsWith(".key") ||
-		normalized.includes("/keys/") ||
-		normalized.startsWith("database/") ||
-		normalized.startsWith("manager/backups/database/");
-}
-
-function readTarOctal(buffer, offset, length) {
-	const text = buffer.toString("ascii", offset, offset + length).replace(/\0.*$/u, "").trim();
-	return text ? Number.parseInt(text, 8) || 0 : 0;
-}
-
-function readTarName(buffer, offset) {
-	return buffer.toString("utf8", offset, offset + 100).replace(/\0.*$/u, "");
-}
-
-function readTarGzEntries(archivePath) {
-	const archiveBuffer = zlib.gunzipSync(fs.readFileSync(archivePath));
-	const entries = new Map();
-	let offset = 0;
-
-	while (offset + 512 <= archiveBuffer.length) {
-		const header = archiveBuffer.subarray(offset, offset + 512);
-
-		if (header.every(byte => byte === 0)) {
-			break;
-		}
-
-		const name = readTarName(header, 0).replace(/^\.\//u, "");
-		const size = readTarOctal(header, 124, 12);
-		const typeFlag = header.toString("ascii", 156, 157);
-		const contentStart = offset + 512;
-		const contentEnd = contentStart + size;
-
-		if (!name || contentEnd > archiveBuffer.length) {
-			throw new Error("Runtime archive is damaged or incomplete.");
-		}
-
-		if (!typeFlag || typeFlag === "0") {
-			entries.set(assertSafeRelativeArchivePath(name), Buffer.from(archiveBuffer.subarray(contentStart, contentEnd)));
-		}
-
-		offset = contentStart + Math.ceil(size / 512) * 512;
-	}
-
-	return entries;
-}
-
-function runtimeArchiveProjectFileEntry(filePath, restorePath, sourcePath = filePath) {
-	const content = fs.readFileSync(filePath);
-
-	return {
-		bytes: content.length,
-		content,
-		restoreKind: "project",
-		restorePath: normalizeArchivePath(restorePath),
-		sensitive: isSensitiveRuntimeArchivePath(restorePath),
-		sha256: sha256Buffer(content),
-		sourcePath,
-	};
-}
-
-function databaseArchivePaths(databaseRelativePath) {
-	const databasePath = assertSafeRelativeArchivePath(databaseRelativePath, "database archive path");
-	return [databasePath, `${databasePath}-journal`, `${databasePath}-wal`, `${databasePath}-shm`];
-}
-
-function databaseSnapshotArchiveEntry(root, databaseRelativePath, content) {
-	const restorePath = databaseArchivePaths(databaseRelativePath)[0];
-	return {
-		bytes: content.length,
-		content,
-		restoreKind: "project",
-		restorePath,
-		sensitive: true,
-		sha256: sha256Buffer(content),
-		sourcePath: path.join(root, restorePath),
-	};
-}
-
-function collectLocalProjectFiles(root, { excludedRestorePaths = [] } = {}) {
-	const files = [];
-	const excludedPaths = new Set(excludedRestorePaths);
-
-	function visit(directory) {
-		for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-			if (entry.isDirectory()) {
-				if (!isRuntimeArchiveExcludedDirectory(entry.name)) {
-					visit(path.join(directory, entry.name));
-				}
-
-				continue;
-			}
-
-			if (!entry.isFile() || isRuntimeArchiveExcludedFile(entry.name)) {
-				continue;
-			}
-
-			const fullPath = path.join(directory, entry.name);
-			const restorePath = normalizeArchivePath(path.relative(root, fullPath));
-			if (excludedPaths.has(restorePath)) {
-				continue;
-			}
-			files.push(runtimeArchiveProjectFileEntry(fullPath, restorePath));
-		}
-	}
-
-	visit(root);
-	return files;
-}
-
-function findProjectEnvironmentReference(root, candidates) {
-	const excluded = new Set([".git", ".hachigen", "logs", "manager", "node_modules"]);
-	let inspected = 0;
-	function visit(directory) {
-		for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-			if (inspected >= 1000) {
-				return "";
-			}
-			if (entry.isDirectory()) {
-				if (!excluded.has(entry.name.toLowerCase())) {
-					const nested = visit(path.join(directory, entry.name));
-					if (nested) {
-						return nested;
-					}
-				}
-				continue;
-			}
-			if (!entry.isFile() || !/\.(?:c?js|mjs|ts)$/iu.test(entry.name)) {
-				continue;
-			}
-			const filePath = path.join(directory, entry.name);
-			if (fs.statSync(filePath).size > 1024 * 1024) {
-				continue;
-			}
-			inspected += 1;
-			const source = fs.readFileSync(filePath, "utf8");
-			for (const candidate of candidates) {
-				if (source.includes(candidate)) {
-					return candidate;
-				}
-			}
-		}
-		return "";
-	}
-	return visit(root) || "";
-}
-
-function readRuntimeArchiveManifest(archivePath) {
-	const entries = readTarGzEntries(archivePath);
-	const manifestBuffer = entries.get("manifest.json");
-
-	if (!manifestBuffer) {
-		throw new Error("Runtime archive is missing manifest.json.");
-	}
-
-	const manifest = parseJsonText(manifestBuffer.toString("utf8"), null);
-
-	if (!manifest || manifest.format !== RUNTIME_ARCHIVE_FORMAT || !Array.isArray(manifest.entries)) {
-		throw new Error("Choose a HachiGen runtime archive.");
-	}
-
-	for (const entry of manifest.entries) {
-		entry.archivePath = assertSafeRelativeArchivePath(entry.archivePath, "payload path");
-
-		if (!entries.has(entry.archivePath)) {
-			throw new Error(`Runtime archive is missing payload file ${entry.archivePath}.`);
-		}
-
-		const content = entries.get(entry.archivePath);
-
-		if (entry.sha256 && sha256Buffer(content) !== entry.sha256) {
-			throw new Error(`Runtime archive payload failed checksum verification: ${entry.archivePath}.`);
-		}
-
-		if (entry.restoreKind === "project") {
-			entry.restorePath = assertSafeRelativeArchivePath(entry.restorePath, "restore path");
-		} else if (!["database-key", "secrets-key"].includes(entry.restoreKind)) {
-			throw new Error(`Runtime archive contains an unsupported restore kind: ${entry.restoreKind || "unknown"}.`);
-		}
-	}
-
-	return {
-		entries,
-		manifest,
-	};
 }
 
 function summarizeSettings(settings = {}) {
@@ -1784,219 +1532,6 @@ function parseStashLine(line) {
 	};
 }
 
-function expandWindowsEnv(value) {
-	return String(value || "").trim().replace(/%([^%]+)%/gu, (_match, key) => process.env[key] || _match);
-}
-
-function sshPrivateKeyValidationError(filePath) {
-	const expandedPath = expandWindowsEnv(filePath);
-
-	if (!expandedPath) {
-		return "SSH private key path is required.";
-	}
-
-	let stats;
-
-	try {
-		stats = fs.statSync(expandedPath);
-	} catch {
-		return `SSH private key was not found at ${expandedPath}.`;
-	}
-
-	if (!stats.isFile()) {
-		return "SSH private key path must point to a file.";
-	}
-
-	if (stats.size === 0) {
-		return "SSH private key file is empty.";
-	}
-
-	if (stats.size > 1024 * 1024) {
-		return "SSH private key file is too large to be a normal private key.";
-	}
-
-	const buffer = Buffer.alloc(Math.min(stats.size, 16384));
-	const descriptor = fs.openSync(expandedPath, "r");
-
-	try {
-		fs.readSync(descriptor, buffer, 0, buffer.length, 0);
-	} finally {
-		fs.closeSync(descriptor);
-	}
-
-	const preview = buffer.toString("utf8").trimStart();
-	const hasPemHeader = /^-----BEGIN (?:OPENSSH PRIVATE|RSA PRIVATE|DSA PRIVATE|EC PRIVATE|PRIVATE|ENCRYPTED PRIVATE) KEY-----/u.test(preview);
-	const hasPuttyHeader = /^PuTTY-User-Key-File-\d+:/u.test(preview);
-
-	return hasPemHeader || hasPuttyHeader ? "" : "Selected file does not look like an SSH private key.";
-}
-
-function assertSshPrivateKeyFile(filePath) {
-	const error = sshPrivateKeyValidationError(filePath);
-
-	if (error) {
-		throw new Error(error);
-	}
-
-	return expandWindowsEnv(filePath);
-}
-
-function normalizeRemotePath(value) {
-	const cleaned = String(value || "").trim().replace(/\\/gu, "/");
-
-	if (!cleaned || cleaned === "~" || cleaned.startsWith("~/") || cleaned.startsWith("/")) {
-		return cleaned;
-	}
-
-	return `~/${cleaned.replace(/^\/+/u, "")}`;
-}
-
-function normalizeRemoteSettings(values = {}) {
-	const merged = {
-		...DEFAULT_REMOTE_SETTINGS,
-		...values,
-	};
-	const portMode = merged.portMode === "custom" ? "custom" : "default";
-	const parsedPort = Number.parseInt(String(merged.port), 10);
-	const customPort = Number.isInteger(parsedPort) ? parsedPort : null;
-
-	return {
-		host: String(merged.host || "").trim(),
-		username: String(merged.username || "").trim(),
-		sshKeyPath: String(merged.sshKeyPath || "").trim(),
-		portMode,
-		port: portMode === "custom" ? customPort : DEFAULT_SSH_PORT,
-		remotePath: normalizeRemotePath(merged.remotePath),
-		pm2Name: String(merged.pm2Name || PROCESS_NAME).trim() || PROCESS_NAME,
-	};
-}
-
-function validateRemoteSettings(settings, { requireFields = true } = {}) {
-	const errors = [];
-
-	if (requireFields && !settings.host) {
-		errors.push("Remote host is required.");
-	}
-
-	if (requireFields && !settings.username) {
-		errors.push("Remote username is required.");
-	}
-
-	if (requireFields && !settings.sshKeyPath) {
-		errors.push("SSH private key path is required.");
-	}
-
-	if (requireFields && !settings.remotePath) {
-		errors.push("Remote Hachi path is required.");
-	}
-
-	if (requireFields && !settings.pm2Name) {
-		errors.push("PM2 process name is required.");
-	}
-
-	if (settings.portMode === "custom" && (!Number.isInteger(settings.port) || settings.port < 1 || settings.port > 65535)) {
-		errors.push("Custom SSH port must be between 1 and 65535.");
-	}
-
-	return errors;
-}
-
-function remoteConnectionLabel(settings = {}) {
-	const host = settings.host ? `${settings.username || "user"}@${settings.host}` : "remote profile";
-	return settings.remotePath ? `${host}:${settings.remotePath}` : host;
-}
-
-function normalizeRemoteTestState(value = null) {
-	if (!value || typeof value !== "object" || Array.isArray(value)) {
-		return null;
-	}
-
-	return {
-		checkedAt: String(value.checkedAt || ""),
-		message: redactHachiGenLogText(value.message || ""),
-		ok: Boolean(value.ok),
-		target: redactHachiGenLogText(value.target || ""),
-	};
-}
-
-function quotePosix(value) {
-	return `'${String(value).replaceAll("'", "'\\''")}'`;
-}
-
-function quoteRemotePath(value) {
-	const text = String(value || "");
-
-	if (text === "~") {
-		return "~";
-	}
-
-	if (text.startsWith("~/")) {
-		return `~/${quotePosix(text.slice(2))}`;
-	}
-
-	return quotePosix(text);
-}
-
-function gitShellCommand(args) {
-	return ["git", ...args.map(arg => quotePosix(arg))].join(" ");
-}
-
-function parseJsonResult(result, fallbackMessage) {
-	const output = (result.stdout || "").trim();
-
-	try {
-		return JSON.parse(output);
-	} catch {
-		throw new Error(result.stderr || output || fallbackMessage);
-	}
-}
-
-function sanitizeShellLogEntry(entry) {
-	let message = redactHachiGenLogText(entry.message);
-
-	if (entry.stream === "command" && /^> ssh(?:\s|$)/u.test(message)) {
-		return {
-			...entry,
-			message: "> ssh [remote command hidden]",
-		};
-	}
-
-	if (entry.stream === "command") {
-		message = message
-			.replace(/^> node -e\s+.+/u, "> node -e [inline script]")
-			.replace(/^> ssh-keygen\s+.+/u, "> ssh-keygen [arguments hidden]");
-	}
-
-	return {
-		...entry,
-		message: message.replace(/(-i\s+)(?:"[^"]+"|\S+)/u, "$1[ssh-key]"),
-	};
-}
-
-function shouldShowShellEntryInUi(entry) {
-	if (entry.stream === "command") {
-		return false;
-	}
-
-	const command = String(entry.command || "").toLowerCase();
-	const args = Array.isArray(entry.args) ? entry.args.map(arg => String(arg)) : [];
-	const firstArg = args[0] || "";
-
-	if (command === "git") {
-		return false;
-	}
-
-	if ((command === "node" || command === "npm") && ["--version", "-v", "version"].includes(firstArg)) {
-		return false;
-	}
-
-	if (["where", "which"].includes(command)) {
-		return false;
-	}
-
-	return true;
-}
-
 class HachiManager {
 	constructor({ managerRoot, defaultInstallPath, userDataPath, backupsRoot, hachiGenVersion, sendEvent, protectSecret, unprotectSecret }) {
 		// managerRoot is the manager folder in development and the bundled app
@@ -2041,6 +1576,7 @@ class HachiManager {
 		this.databaseCipherTest = null;
 		this.fleetMaintenanceTimer = null;
 		this.testingRuns = new Map();
+		this.mutationQueue = new MutationQueue();
 
 		ensureDir(this.userDataPath);
 		this.migrateLegacyBotProfiles();
@@ -2048,6 +1584,10 @@ class HachiManager {
 		this.fleet = this.loadFleetRegistry();
 		this.migrateLegacyDatabaseBackups();
 		this.renameManagedDatabaseBackups();
+	}
+
+	runMutation(task) {
+		return this.mutationQueue.run(task);
 	}
 
 	backupFolderName(value, fallback = "Bot") {
@@ -2110,7 +1650,7 @@ class HachiManager {
 		fs.writeFileSync(backupPath, Buffer.concat([Buffer.from("HGBK1"), iv, cipher.getAuthTag(), encrypted]), { flag: "wx", mode: 0o600 });
 		try {
 			const vault = this.getFleetBackupVault();
-			vault.records[backupId] = {
+			vault.records[backupId] = assertBackupRecord({
 				backupPath,
 				createdAt,
 				databaseRuntimeKey: databaseRuntimeKey?.key ? this.protectSecret(databaseRuntimeKey.key) : undefined,
@@ -2121,7 +1661,7 @@ class HachiManager {
 				legacySource: legacySource || undefined,
 				reason,
 				serverId: context.server.id,
-			};
+			});
 			this.saveFleetBackupVault(vault);
 		} catch (error) {
 			// A backup without its protected envelope key is unusable, so remove the
@@ -3813,7 +3353,7 @@ class HachiManager {
 			if (!isPathInside(context.deployment.installPath, absoluteDatabasePath) || !fileExists(absoluteDatabasePath)) {
 				throw new Error("The declared database is missing or outside the deployment root.");
 			}
-			result = await run("node", [path.join(this.managerRoot, "src", workerFile)], {
+			result = await run("node", [this.getDatabaseWorkerPath(workerFile)], {
 				allowFailure: true,
 				cwd: context.deployment.installPath,
 				input: JSON.stringify(request),
@@ -3856,7 +3396,7 @@ class HachiManager {
 			{ dbPath: databaseFile, root: ".", sort, table: tableName };
 		const workerFile = approvedEncryptedViewer ? DATABASE_WORKER_FILE : SQLITE_VIEWER_WORKER_FILE;
 		const testDatabase = approvedEncryptedViewer ? this.testingDatabaseEnvironment(context, identity) : { env: {} };
-		const result = await run("node", [path.join(this.managerRoot, "src", workerFile)], {
+		const result = await run("node", [this.getDatabaseWorkerPath(workerFile)], {
 			allowFailure: true,
 			cwd: databaseRoot,
 			env: { ...process.env, ...testDatabase.env },
@@ -4058,7 +3598,7 @@ class HachiManager {
 			if (!isPathInside(context.deployment.installPath, sourcePath) || !fileExists(sourcePath)) {
 				throw new Error("The declared database is missing or outside the deployment root.");
 			}
-			result = await run("node", [path.join(this.managerRoot, "src", workerFile)], {
+			result = await run("node", [this.getDatabaseWorkerPath(workerFile)], {
 				allowFailure: true, cwd: context.deployment.installPath,
 				input: JSON.stringify(request), timeoutMs: 300000,
 			});
@@ -4946,8 +4486,7 @@ class HachiManager {
 
 	saveSettings() {
 		// settings.json stores user choices such as install path and active stash.
-		ensureDir(path.dirname(this.settingsPath));
-		fs.writeFileSync(this.settingsPath, JSON.stringify(this.settings, null, "\t"));
+		writeJsonFile(this.settingsPath, this.settings);
 	}
 
 	getWindowState() {
@@ -5670,12 +5209,16 @@ class HachiManager {
 		return path.join(this.getInstallPath(), "exports");
 	}
 
-	getDatabaseWorkerPath() {
+	getDatabaseWorkerPath(workerFile = DATABASE_WORKER_FILE) {
 		// External Node cannot run a worker directly from app.asar. Copy the
 		// packaged worker source to userData and execute that normal file instead.
 		// The copy is refreshed only when the bundled worker text changes.
-		const sourcePath = path.join(this.managerRoot, "src", DATABASE_WORKER_FILE);
-		const targetPath = path.join(this.userDataPath, DATABASE_WORKER_FILE);
+		// Only bundled database workers may cross this external-process boundary.
+		if (![DATABASE_WORKER_FILE, SQLITE_VIEWER_WORKER_FILE].includes(workerFile)) {
+			throw new Error("Unsupported database worker.");
+		}
+		const sourcePath = path.join(this.managerRoot, "src", workerFile);
+		const targetPath = path.join(this.userDataPath, workerFile);
 		const source = fs.readFileSync(sourcePath, "utf8");
 		const current = fileExists(targetPath) ? fs.readFileSync(targetPath, "utf8") : null;
 
@@ -6144,425 +5687,8 @@ process.stdout.write(JSON.stringify({
 	}
 
 	remoteDatabaseProtectionScript(action) {
-		const request = JSON.stringify({ action });
-
-		return `
-const fs = require("node:fs");
-const path = require("node:path");
-const os = require("node:os");
-const crypto = require("node:crypto");
-const request = ${request};
-const CIPHER_DRIVER_PACKAGE = ${JSON.stringify(CIPHER_DRIVER_PACKAGE)};
-const SQLITE_HEADER = Buffer.from([
-	0x53,
-	0x51,
-	0x4c,
-	0x69,
-	0x74,
-	0x65,
-	0x20,
-	0x66,
-	0x6f,
-	0x72,
-	0x6d,
-	0x61,
-	0x74,
-	0x20,
-	0x33,
-	0x00,
-]);
-function parseDotEnv(content) {
-	const values = {};
-	for (const line of String(content || "").split(/\\r?\\n/u)) {
-		const trimmed = line.trim();
-		if (!trimmed || trimmed.startsWith("#")) {
-			continue;
-		}
-		const equalsIndex = trimmed.indexOf("=");
-		if (equalsIndex === -1) {
-			continue;
-		}
-		const key = trimmed.slice(0, equalsIndex).trim();
-		let value = trimmed.slice(equalsIndex + 1).trim();
-		if (value.startsWith('"') && value.endsWith('"')) {
-			try {
-				value = JSON.parse(value);
-			} catch {
-				value = value.slice(1, -1);
-			}
-		} else if (value.startsWith("'") && value.endsWith("'")) {
-			value = value.slice(1, -1);
-		}
-		values[key] = value;
+		return loadScriptAsset("remote-database-protection.js", { action });
 	}
-	return values;
-}
-function formatEnvValue(value) {
-	return JSON.stringify(String(value || ""));
-}
-function updateDotEnvContent(content, values) {
-	const pending = new Map(Object.entries(values));
-	const lines = String(content || "").split(/\\r?\\n/u);
-	const output = [];
-	for (const line of lines) {
-		if (!line.trim()) {
-			if (line || output.length) {
-				output.push(line);
-			}
-
-			continue;
-		}
-		const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)\\s*=/u);
-		if (!match || !pending.has(match[1])) {
-			output.push(line);
-			continue;
-		}
-		const key = match[1];
-		output.push(key + "=" + formatEnvValue(pending.get(key)));
-		pending.delete(key);
-	}
-	for (const [key, value] of pending) {
-		output.push(key + "=" + formatEnvValue(value));
-	}
-	return output.filter((line, index, collection) => line || index < collection.length - 1).join("\\n") + "\\n";
-}
-function enabled(value) {
-	return ["1", "on", "true", "yes", "prepared", "key-ready", "encrypted", "runtime", "active"].includes(String(value || "").trim().toLowerCase());
-}
-function resolveRemotePath(value) {
-	const text = String(value || "").trim();
-	if (!text) {
-		return "";
-	}
-	if (text === "~") {
-		return os.homedir();
-	}
-	if (text.startsWith("~/")) {
-		return path.join(os.homedir(), text.slice(2));
-	}
-	return path.isAbsolute(text) ? text : path.resolve(process.cwd(), text);
-}
-function location() {
-	return {
-		label: "Recommended",
-		path: path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "hachi", "db.key"),
-		scope: "user",
-		storage: "recommended",
-	};
-}
-function keyStatus(filePath) {
-	if (!filePath) {
-		return { exists: false, path: "", readable: false };
-	}
-	try {
-		const stats = fs.statSync(filePath);
-		return {
-			exists: stats.isFile(),
-			modifiedAt: stats.mtime.toISOString(),
-			path: filePath,
-			readable: stats.isFile(),
-			size: stats.size,
-		};
-	} catch {
-		return { exists: false, path: filePath, readable: false };
-	}
-}
-function databaseFileStatus(dbPath) {
-	if (!dbPath || !fs.existsSync(dbPath)) {
-		return {
-			detail: "No database file found.",
-			dot: "muted",
-			encryptedLikely: false,
-			label: "Missing",
-			path: dbPath || "",
-			status: "missing",
-		};
-	}
-	const stats = fs.statSync(dbPath);
-	if (!stats.isFile()) {
-		return {
-			detail: "Database path exists but is not a file.",
-			dot: "bad",
-			encryptedLikely: false,
-			label: "Invalid Path",
-			path: dbPath,
-			status: "invalid",
-		};
-	}
-	if (stats.size < SQLITE_HEADER.length) {
-		return {
-			detail: "Database file is too small to be a valid encrypted database.",
-			dot: "bad",
-			encryptedLikely: false,
-			label: "Invalid Format",
-			path: dbPath,
-			size: stats.size,
-			status: "invalid",
-		};
-	}
-	const handle = fs.openSync(dbPath, "r");
-	const header = Buffer.alloc(SQLITE_HEADER.length);
-	try {
-		fs.readSync(handle, header, 0, SQLITE_HEADER.length, 0);
-	} finally {
-		fs.closeSync(handle);
-	}
-	if (header.equals(SQLITE_HEADER)) {
-		return {
-			detail: "Database is still plain SQLite.",
-			dot: "info",
-			encryptedLikely: false,
-			label: "Plain SQLite",
-			path: dbPath,
-			size: stats.size,
-			status: "plaintext",
-		};
-	}
-	return {
-		detail: "Database file is encrypted. Open it with the configured key to verify access.",
-		dot: "info",
-		encryptedLikely: true,
-		label: "Encrypted",
-		path: dbPath,
-		size: stats.size,
-		status: "encrypted",
-	};
-}
-function databaseAccessStatus(dbPath, key) {
-	const status = databaseFileStatus(dbPath);
-	if (!status.encryptedLikely) {
-		return status;
-	}
-	if (!String(key || "").trim()) {
-		return {
-			...status,
-			detail: "Database is encrypted. Configure the database key to verify access.",
-			dot: "warn",
-			label: "Encrypted",
-			status: "encrypted",
-		};
-	}
-	try {
-		const dbEncryption = require("./database/dbEncryption.js");
-		return dbEncryption.databaseAccessStatus({
-			dbPath,
-			key,
-			root: process.cwd(),
-		});
-	} catch (error) {
-		return {
-			...status,
-			detail: "Database could not be opened with the configured key: " + (error.message || String(error)),
-			dot: "bad",
-			encryptedLikely: false,
-			label: "Invalid Format",
-			status: "invalid",
-		};
-	}
-}
-function findPackageJson(modulePath, packageName) {
-	let currentDir = path.dirname(modulePath);
-	while (currentDir && currentDir !== path.dirname(currentDir)) {
-		const packagePath = path.join(currentDir, "package.json");
-		if (fs.existsSync(packagePath)) {
-			try {
-				const packageJson = JSON.parse(fs.readFileSync(packagePath, "utf8"));
-				if (packageJson.name === packageName) {
-					return packagePath;
-				}
-			} catch {
-				return "";
-			}
-		}
-		currentDir = path.dirname(currentDir);
-	}
-	return "";
-}
-function cipherDriverStatus(root) {
-	try {
-		const modulePath = require.resolve(CIPHER_DRIVER_PACKAGE, { paths: [root] });
-		const packagePath = findPackageJson(modulePath, CIPHER_DRIVER_PACKAGE);
-		const packageJson = packagePath ? JSON.parse(fs.readFileSync(packagePath, "utf8")) : {};
-		return {
-			detail: "SQLCipher driver is installed and ready for encrypted database access.",
-			dot: "good",
-			installed: true,
-			label: "Driver Installed",
-			modulePath,
-			packageName: CIPHER_DRIVER_PACKAGE,
-			status: "installed",
-			version: packageJson.version || "",
-		};
-	} catch (error) {
-		return {
-			detail: CIPHER_DRIVER_PACKAGE + " is not available in node_modules. Install / Validate installs Hachi dependencies normally.",
-			dot: "warn",
-			error: error.code || error.message || String(error),
-			installed: false,
-			label: "Driver Missing",
-			packageName: CIPHER_DRIVER_PACKAGE,
-			status: "missing",
-			version: "",
-		};
-	}
-}
-function runtimeStatus() {
-	return {
-		detail: "Hachi uses SQLCipher for database access while HACHI_DB_ENCRYPTION=encrypted is set.",
-		dot: "good",
-		encryptedRuntimeReady: true,
-		label: "Runtime Ready",
-		status: "runtime-ready",
-	};
-}
-function protectionDetail(prefix, databaseFile) {
-	if (databaseFile.status === "encrypted") {
-		return prefix + " Database encryption is active.";
-	}
-	if (databaseFile.status === "missing") {
-		return prefix + " Hachi will create an encrypted database on first start.";
-	}
-	if (databaseFile.status === "plaintext") {
-		return prefix + " Plaintext database must be converted before Hachi starts.";
-	}
-	if (databaseFile.status === "invalid") {
-		return prefix + " Database file is not a valid encrypted Hachi database.";
-	}
-	return prefix + " Encrypted database runtime is ready.";
-}
-function summary(encryptionEnabled, directKeyConfigured, keyFileStatus, databaseFile) {
-	if (encryptionEnabled && keyFileStatus.readable) {
-		return {
-			detail: protectionDetail("Key file ready.", databaseFile),
-			dot: databaseFile.status === "invalid" ? "bad" : databaseFile.status === "plaintext" ? "warn" : "good",
-			label: databaseFile.status === "invalid" ? "Invalid Database" : databaseFile.status === "plaintext" ? "Plaintext Database" : "Key Ready",
-			status: "key-ready",
-		};
-	}
-	if (encryptionEnabled && keyFileStatus.path && !keyFileStatus.readable) {
-		return {
-			detail: "Configured key file is missing or unreadable. Do not generate a replacement for an encrypted database.",
-			dot: "bad",
-			label: "Key Missing",
-			status: "key-missing",
-		};
-	}
-	if (encryptionEnabled && directKeyConfigured) {
-		return {
-			detail: protectionDetail("Direct key configured.", databaseFile),
-			dot: databaseFile.status === "invalid" ? "bad" : "warn",
-			label: databaseFile.status === "invalid" ? "Invalid Database" : "Direct Key",
-			status: "direct-key",
-		};
-	}
-	return {
-		detail: "Database encryption is required. Generate a key to prepare this install.",
-		dot: "muted",
-		label: "Key Required",
-		status: "not-configured",
-	};
-}
-function state() {
-	const envText = fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "";
-	const env = parseDotEnv(envText);
-	const configuredKeyFile = resolveRemotePath(env.HACHI_DB_KEY_FILE || "");
-	const keyFileStatus = keyStatus(configuredKeyFile);
-	const encryptionEnabled = enabled(env.HACHI_DB_ENCRYPTION);
-	const directKeyConfigured = Boolean(String(env.HACHI_DB_KEY || "").trim());
-	const databaseKey = keyFileStatus.readable ? fs.readFileSync(configuredKeyFile, "utf8").trim() : String(env.HACHI_DB_KEY || "").trim();
-	const databaseFile = databaseAccessStatus("database/database.sqlite", databaseKey);
-	return {
-		...summary(encryptionEnabled, directKeyConfigured, keyFileStatus, databaseFile),
-		configuredKeyFile,
-		databaseFile,
-		directKeyConfigured,
-		driver: cipherDriverStatus(process.cwd()),
-		encryptionEnabled,
-		keyFileStatus,
-		locations: {
-			recommended: location(),
-		},
-		runtime: runtimeStatus(),
-		source: "remote",
-		updatedAt: new Date().toISOString(),
-	};
-}
-function readConfiguredKey() {
-	const envText = fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "";
-	const env = parseDotEnv(envText);
-	const configuredKeyFile = resolveRemotePath(env.HACHI_DB_KEY_FILE || "");
-	if (configuredKeyFile) {
-		if (!fs.existsSync(configuredKeyFile)) {
-			throw new Error("Configured database key file is missing.");
-		}
-		return fs.readFileSync(configuredKeyFile, "utf8").trim();
-	}
-	return String(env.HACHI_DB_KEY || "").trim();
-}
-if (request.action === "read-key") {
-	try {
-		const key = readConfiguredKey();
-		if (!key) {
-			throw new Error("No database key is configured.");
-		}
-		process.stdout.write(JSON.stringify({ key, ok: true }));
-	} catch (error) {
-		process.stdout.write(JSON.stringify({ error: error.message || String(error), ok: false }));
-	}
-	process.exit(0);
-}
-if (request.action === "prepare") {
-	const current = state();
-	if (current.directKeyConfigured && !current.configuredKeyFile) {
-		const envText = fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "";
-		fs.writeFileSync(".env", updateDotEnvContent(envText, {
-			HACHI_DB_ENCRYPTION: "encrypted",
-		}), "utf8");
-		process.stdout.write(JSON.stringify({ ...state(), ok: true }));
-		process.exit(0);
-	}
-	if (current.configuredKeyFile) {
-		if (!current.keyFileStatus.readable) {
-			process.stdout.write(JSON.stringify({
-				...current,
-				error: "Configured database key file is missing. HachiGen will not generate a replacement because encrypted databases require the original key.",
-				ok: false,
-			}));
-			process.exit(0);
-		}
-		try {
-			fs.chmodSync(path.dirname(current.configuredKeyFile), 0o700);
-			fs.chmodSync(current.configuredKeyFile, 0o600);
-		} catch {
-			// Existing keys may live in locations where this user cannot chmod.
-		}
-		const envText = fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "";
-		fs.writeFileSync(".env", updateDotEnvContent(envText, {
-			HACHI_DB_ENCRYPTION: "encrypted",
-			HACHI_DB_KEY_FILE: current.configuredKeyFile,
-		}), "utf8");
-	} else {
-		const selected = location();
-		fs.mkdirSync(path.dirname(selected.path), { recursive: true });
-		if (!fs.existsSync(selected.path)) {
-			fs.writeFileSync(selected.path, crypto.randomBytes(32).toString("base64url") + "\\n", {
-				encoding: "utf8",
-				mode: 0o600,
-			});
-		}
-		fs.chmodSync(path.dirname(selected.path), 0o700);
-		fs.chmodSync(selected.path, 0o600);
-		const envText = fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "";
-		fs.writeFileSync(".env", updateDotEnvContent(envText, {
-			HACHI_DB_ENCRYPTION: "encrypted",
-			HACHI_DB_KEY_FILE: selected.path,
-		}), "utf8");
-	}
-}
-process.stdout.write(JSON.stringify({ ...state(), ok: true }));
-`;
-	}
-
 	async getRemoteDatabaseProtectionState() {
 		const protection = await this.runRemoteHachiJson(`node -e ${quotePosix(this.remoteDatabaseProtectionScript("state"))}`, {
 			fallbackMessage: "Could not read remote database protection state.",
@@ -6700,71 +5826,8 @@ process.stdout.write(JSON.stringify({ ...state(), ok: true }));
 	}
 
 	databaseCipherVerificationScript() {
-		return `
-const path = require("node:path");
-try {
-	const dbEncryption = require("./database/dbEncryption.js");
-	const keyInfo = dbEncryption.readDatabaseKeyFromEnvFile(path.resolve(".env"), process.env, process.cwd());
-	const databasePath = path.resolve("database", "database.sqlite");
-	const databaseStatus = dbEncryption.databaseFileStatus(databasePath);
-	let cipherTest = null;
-
-	if (databaseStatus.encryptedLikely) {
-		try {
-			const verification = dbEncryption.verifyEncryptedDatabaseFile({
-				dbPath: databasePath,
-				key: keyInfo.key,
-				root: process.cwd(),
-			});
-			cipherTest = {
-				...verification,
-				detail: "Encrypted database opened successfully with the configured key.",
-				dot: "good",
-				ok: true,
-				label: "Database Verified",
-				status: "database-verified",
-				target: "database",
-			};
-		} catch (databaseError) {
-			cipherTest = {
-				detail: "Database could not be opened with the configured key: " + (databaseError.message || String(databaseError)),
-				dot: "bad",
-				ok: false,
-				label: "Database Check Failed",
-				status: "database-invalid",
-				target: "database",
-			};
-		}
-	} else {
-		cipherTest = dbEncryption.verifyCipherDriverCanOpen({
-			key: keyInfo.key,
-			root: process.cwd(),
-		});
+		return loadScriptAsset("database-cipher-verification.js", {});
 	}
-	process.stdout.write(JSON.stringify({
-		cipherTest: {
-			...cipherTest,
-			checkedAt: new Date().toISOString(),
-			keySource: keyInfo.source,
-		},
-		ok: Boolean(cipherTest.ok),
-	}));
-} catch (error) {
-	process.stdout.write(JSON.stringify({
-		cipherTest: {
-			detail: error.message || String(error),
-			dot: "bad",
-			ok: false,
-			label: "Cipher Test Failed",
-			status: "failed",
-			checkedAt: new Date().toISOString(),
-		},
-		ok: false,
-	}));
-}
-`;
-	}
-
 	async verifyLocalDatabaseCipherOpen() {
 		const result = await run("node", ["-e", this.databaseCipherVerificationScript()], {
 			allowFailure: true,
@@ -6850,254 +5913,8 @@ try {
 	}
 
 	databaseEncryptionConversionScript(backupFileName) {
-		return `
-const fs = require("node:fs");
-const path = require("node:path");
-const backupFileName = ${JSON.stringify(backupFileName)};
-
-function output(payload) {
-	process.stdout.write(JSON.stringify(payload));
-}
-
-function parseDotEnv(content) {
-	const values = {};
-	for (const line of String(content || "").split(/\\r?\\n/u)) {
-		const trimmed = line.trim();
-		if (!trimmed || trimmed.startsWith("#")) {
-			continue;
-		}
-		const equalsIndex = trimmed.indexOf("=");
-		if (equalsIndex === -1) {
-			continue;
-		}
-		const key = trimmed.slice(0, equalsIndex).trim();
-		let value = trimmed.slice(equalsIndex + 1).trim();
-		if (value.startsWith('"') && value.endsWith('"')) {
-			try {
-				value = JSON.parse(value);
-			} catch {
-				value = value.slice(1, -1);
-			}
-		} else if (value.startsWith("'") && value.endsWith("'")) {
-			value = value.slice(1, -1);
-		}
-		values[key] = value;
+		return loadScriptAsset("database-encryption-conversion.js", { backupFileName });
 	}
-	return values;
-}
-
-function formatEnvValue(value) {
-	return JSON.stringify(String(value || ""));
-}
-
-function updateDotEnvContent(content, values) {
-	const pending = new Map(Object.entries(values));
-	const lines = String(content || "").split(/\\r?\\n/u);
-	const outputLines = [];
-	for (const line of lines) {
-		if (!line.trim()) {
-			if (line || outputLines.length) {
-				outputLines.push(line);
-			}
-			continue;
-		}
-		const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)\\s*=/u);
-		if (!match || !pending.has(match[1])) {
-			outputLines.push(line);
-			continue;
-		}
-		const key = match[1];
-		outputLines.push(key + "=" + formatEnvValue(pending.get(key)));
-		pending.delete(key);
-	}
-	for (const [key, value] of pending) {
-		outputLines.push(key + "=" + formatEnvValue(value));
-	}
-	return outputLines.filter((line, index, collection) => line || index < collection.length - 1).join("\\n") + "\\n";
-}
-
-function removeDatabaseSidecars(databasePath) {
-	for (const filePath of [
-		databasePath + "-wal",
-		databasePath + "-shm",
-		databasePath + "-journal",
-	]) {
-		try {
-			if (fs.existsSync(filePath)) {
-				fs.rmSync(filePath, { force: true });
-			}
-		} catch {
-			// A stale sidecar cleanup failure should not hide the main result.
-		}
-	}
-}
-
-function checkpointDatabase(databasePath) {
-	let db = null;
-	try {
-		const Database = require("better-sqlite3-multiple-ciphers");
-		db = new Database(databasePath, { fileMustExist: true });
-		db.pragma("wal_checkpoint(FULL)");
-	} catch {
-		// The conversion backup still proceeds; any copy/lock issue is surfaced later.
-	} finally {
-		if (db) {
-			db.close();
-		}
-	}
-}
-
-function applyRuntimeEnv(keyInfo) {
-	process.env.HACHI_DB_ENCRYPTION = "encrypted";
-	process.env.HACHI_DB_KEY = keyInfo.key;
-	if (keyInfo.keyFilePath) {
-		process.env.HACHI_DB_KEY_FILE = keyInfo.keyFilePath;
-	}
-}
-
-async function verifyRuntimeOpen(keyInfo) {
-	applyRuntimeEnv(keyInfo);
-	const { sequelize } = require("./database/dbObjects.js");
-	try {
-		await sequelize.authenticate();
-	} finally {
-		await sequelize.close().catch(() => null);
-	}
-}
-
-function restoreFromBackup({ backupPath, databasePath, envPath, originalEnv }) {
-	if (fs.existsSync(backupPath)) {
-		fs.copyFileSync(backupPath, databasePath);
-	}
-	removeDatabaseSidecars(databasePath);
-	fs.writeFileSync(envPath, originalEnv, "utf8");
-}
-
-(async () => {
-	const dbEncryption = require("./database/dbEncryption.js");
-	const databasePath = path.resolve("database", "database.sqlite");
-	const databaseDir = path.dirname(databasePath);
-	const backupDir = path.resolve("manager", "backups", "database");
-	const backupPath = path.join(backupDir, backupFileName);
-	const encryptedTempPath = path.join(databaseDir, "database-encrypted-" + Date.now() + "-" + process.pid + ".tmp.sqlite");
-	const envPath = path.resolve(".env");
-	const originalEnv = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
-	const keyInfo = dbEncryption.readDatabaseKeyFromEnvFile(envPath, process.env, process.cwd());
-
-	if (!String(keyInfo.key || "").trim()) {
-		throw new Error("No database key is configured.");
-	}
-
-	applyRuntimeEnv(keyInfo);
-	const before = dbEncryption.databaseFileStatus(databasePath);
-
-	if (before.encryptedLikely) {
-		dbEncryption.verifyEncryptedDatabaseFile({
-			dbPath: databasePath,
-			key: keyInfo.key,
-			root: process.cwd(),
-		});
-		fs.writeFileSync(envPath, updateDotEnvContent(originalEnv, {
-			HACHI_DB_ENCRYPTION: "encrypted",
-		}), "utf8");
-		await verifyRuntimeOpen(keyInfo);
-		output({
-			alreadyEncrypted: true,
-			backupPath: "",
-			fileName: "",
-			message: "Database is already encrypted. Runtime mode was verified.",
-			ok: true,
-			status: dbEncryption.databaseFileStatus(databasePath),
-		});
-		return;
-	}
-
-	if (before.status !== "plaintext") {
-		throw new Error("Database conversion requires a plain SQLite database. Current status: " + before.label + ".");
-	}
-
-	fs.mkdirSync(backupDir, { recursive: true });
-	if (fs.existsSync(backupPath)) {
-		throw new Error("Recovery backup already exists: " + backupPath);
-	}
-
-	checkpointDatabase(databasePath);
-	fs.copyFileSync(databasePath, backupPath);
-	try {
-		fs.chmodSync(backupPath, 0o600);
-	} catch {
-		// Windows ACLs may not map cleanly to POSIX modes.
-	}
-	dbEncryption.writeDatabaseBackupMetadata({
-		backupPath,
-		key: "",
-		reason: "pre-encryption",
-		root: process.cwd(),
-		source: "conversion",
-		status: before,
-	});
-
-	let databaseOverwritten = false;
-	try {
-		const conversion = dbEncryption.convertPlainDatabaseToEncrypted({
-			key: keyInfo.key,
-			root: process.cwd(),
-			sourcePath: databasePath,
-			targetPath: encryptedTempPath,
-		});
-
-		fs.copyFileSync(encryptedTempPath, databasePath);
-		databaseOverwritten = true;
-		removeDatabaseSidecars(databasePath);
-		fs.writeFileSync(envPath, updateDotEnvContent(originalEnv, {
-			HACHI_DB_ENCRYPTION: "encrypted",
-		}), "utf8");
-		await verifyRuntimeOpen(keyInfo);
-
-		output({
-			...conversion,
-			backupPath,
-			fileName: backupFileName,
-			message: "Database encrypted. Plaintext recovery backup created: " + backupFileName,
-			ok: true,
-			status: dbEncryption.databaseFileStatus(databasePath),
-		});
-	} catch (error) {
-		if (databaseOverwritten) {
-			try {
-				restoreFromBackup({ backupPath, databasePath, envPath, originalEnv });
-			} catch (restoreError) {
-				throw new Error((error.message || String(error)) + " Rollback failed: " + (restoreError.message || String(restoreError)));
-			}
-		} else {
-			fs.writeFileSync(envPath, originalEnv, "utf8");
-		}
-		throw error;
-	} finally {
-		for (const filePath of [
-			encryptedTempPath,
-			encryptedTempPath + "-wal",
-			encryptedTempPath + "-shm",
-			encryptedTempPath + "-journal",
-		]) {
-			try {
-				if (fs.existsSync(filePath)) {
-					fs.rmSync(filePath, { force: true });
-				}
-			} catch {
-				// Temporary cleanup can be retried by the OS or user later.
-			}
-		}
-	}
-})().catch(error => {
-	output({
-		error: error.message || String(error),
-		ok: false,
-	});
-});
-`;
-	}
-
 	async convertDatabaseEncryption() {
 		const backupFileName = `database-pre-encryption-${fileTimestamp()}-${Date.now()}.sqlite`;
 
@@ -7158,263 +5975,8 @@ function restoreFromBackup({ backupPath, databasePath, envPath, originalEnv }) {
 	}
 
 	databaseKeyRotationScript(backupFileName, { rotateBackups = false } = {}) {
-		return `
-const crypto = require("node:crypto");
-const fs = require("node:fs");
-const path = require("node:path");
-const backupFileName = ${JSON.stringify(backupFileName)};
-const rotateBackups = ${rotateBackups ? "true" : "false"};
-
-function output(payload) {
-	process.stdout.write(JSON.stringify(payload));
-}
-
-function parseDotEnv(content) {
-	const values = {};
-	for (const line of String(content || "").split(/\\r?\\n/u)) {
-		const trimmed = line.trim();
-		if (!trimmed || trimmed.startsWith("#")) {
-			continue;
-		}
-		const equalsIndex = trimmed.indexOf("=");
-		if (equalsIndex === -1) {
-			continue;
-		}
-		const key = trimmed.slice(0, equalsIndex).trim();
-		let value = trimmed.slice(equalsIndex + 1).trim();
-		if (value.startsWith('"') && value.endsWith('"')) {
-			try {
-				value = JSON.parse(value);
-			} catch {
-				value = value.slice(1, -1);
-			}
-		} else if (value.startsWith("'") && value.endsWith("'")) {
-			value = value.slice(1, -1);
-		}
-		values[key] = value;
+		return loadScriptAsset("database-key-rotation.js", { backupFileName, rotateBackups: Boolean(rotateBackups) });
 	}
-	return values;
-}
-
-function formatEnvValue(value) {
-	return JSON.stringify(String(value || ""));
-}
-
-function updateDotEnvContent(content, values) {
-	const pending = new Map(Object.entries(values));
-	const lines = String(content || "").split(/\\r?\\n/u);
-	const outputLines = [];
-	for (const line of lines) {
-		if (!line.trim()) {
-			if (line || outputLines.length) {
-				outputLines.push(line);
-			}
-			continue;
-		}
-		const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)\\s*=/u);
-		if (!match || !pending.has(match[1])) {
-			outputLines.push(line);
-			continue;
-		}
-		const key = match[1];
-		const value = pending.get(key);
-		if (value !== null && value !== undefined) {
-			outputLines.push(key + "=" + formatEnvValue(value));
-		}
-		pending.delete(key);
-	}
-	for (const [key, value] of pending) {
-		if (value !== null && value !== undefined) {
-			outputLines.push(key + "=" + formatEnvValue(value));
-		}
-	}
-	return outputLines.filter((line, index, collection) => line || index < collection.length - 1).join("\\n") + "\\n";
-}
-
-function removeDatabaseSidecars(databasePath) {
-	for (const filePath of [
-		databasePath + "-wal",
-		databasePath + "-shm",
-		databasePath + "-journal",
-	]) {
-		try {
-			if (fs.existsSync(filePath)) {
-				fs.rmSync(filePath, { force: true });
-			}
-		} catch {
-			// A stale sidecar cleanup failure should not hide the main result.
-		}
-	}
-}
-
-async function verifyRuntimeOpen(newKey, keyFilePath) {
-	process.env.HACHI_DB_ENCRYPTION = "encrypted";
-	process.env.HACHI_DB_KEY = newKey;
-	if (keyFilePath) {
-		process.env.HACHI_DB_KEY_FILE = keyFilePath;
-	}
-	const { sequelize } = require("./database/dbObjects.js");
-	try {
-		await sequelize.authenticate();
-	} finally {
-		await sequelize.close().catch(() => null);
-	}
-}
-
-(async () => {
-	const dbEncryption = require("./database/dbEncryption.js");
-	const databasePath = path.resolve("database", "database.sqlite");
-	const backupDir = path.resolve("manager", "backups", "database");
-	const backupPath = path.join(backupDir, backupFileName);
-	const envPath = path.resolve(".env");
-	const originalEnv = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
-	const env = parseDotEnv(originalEnv);
-	const keyInfo = dbEncryption.readDatabaseKeyFromEnvFile(envPath, process.env, process.cwd());
-	const oldKey = String(keyInfo.key || "").trim();
-	const newKey = crypto.randomBytes(32).toString("base64url");
-	const databaseStatus = dbEncryption.databaseFileStatus(databasePath);
-	const usingDirectKey = keyInfo.source === "direct";
-	const keyFilePath = keyInfo.keyFilePath || "";
-	const originalKeyFile = keyFilePath && fs.existsSync(keyFilePath) ? fs.readFileSync(keyFilePath, "utf8") : null;
-
-	if (!oldKey) {
-		throw new Error("No database key is configured.");
-	}
-
-	if (databaseStatus.status === "plaintext") {
-		throw new Error("Plaintext databases must be converted before rotating the encryption key.");
-	}
-
-	if (databaseStatus.encryptedLikely) {
-		fs.mkdirSync(backupDir, { recursive: true });
-		if (fs.existsSync(backupPath)) {
-			throw new Error("Key rotation backup already exists: " + backupPath);
-		}
-		fs.copyFileSync(databasePath, backupPath);
-		try {
-			fs.chmodSync(backupPath, 0o600);
-		} catch {
-			// Windows ACLs may not map cleanly to POSIX modes.
-		}
-		dbEncryption.writeDatabaseBackupMetadata({
-			backupPath,
-			key: oldKey,
-			reason: "pre-key-rotation",
-			root: process.cwd(),
-			source: "key-rotation",
-		});
-	}
-
-	let databaseRekeyed = false;
-
-	try {
-		if (databaseStatus.encryptedLikely) {
-			dbEncryption.rekeyEncryptedDatabase({
-				dbPath: databasePath,
-				newKey,
-				oldKey,
-				root: process.cwd(),
-			});
-			databaseRekeyed = true;
-		}
-
-		if (usingDirectKey) {
-			fs.writeFileSync(envPath, updateDotEnvContent(originalEnv, {
-				HACHI_DB_ENCRYPTION: "encrypted",
-				HACHI_DB_KEY: newKey,
-			}), "utf8");
-		} else {
-			if (!keyFilePath) {
-				throw new Error("No database key file is configured.");
-			}
-
-			fs.mkdirSync(path.dirname(keyFilePath), { recursive: true });
-			fs.writeFileSync(keyFilePath, newKey + "\\n", {
-				encoding: "utf8",
-				mode: 0o600,
-			});
-			try {
-				fs.chmodSync(keyFilePath, 0o600);
-			} catch {
-				// Windows ACLs may not map cleanly to POSIX modes.
-			}
-			fs.writeFileSync(envPath, updateDotEnvContent(originalEnv, {
-				HACHI_DB_ENCRYPTION: "encrypted",
-				HACHI_DB_KEY: env.HACHI_DB_KEY ? null : undefined,
-				HACHI_DB_KEY_FILE: keyFilePath,
-			}), "utf8");
-		}
-
-		if (databaseStatus.encryptedLikely) {
-			await verifyRuntimeOpen(newKey, keyFilePath);
-		}
-
-		let backupRotation = null;
-		if (rotateBackups) {
-			try {
-				backupRotation = dbEncryption.rotateDatabaseBackups({
-					backupDir,
-					includePlaintext: true,
-					newKey,
-					oldKey,
-					root: process.cwd(),
-					source: "key-rotation",
-				});
-			} catch (backupError) {
-				backupRotation = {
-					converted: 0,
-					entries: [{
-						error: backupError.message || String(backupError),
-						ok: false,
-						status: "skipped",
-					}],
-					ok: false,
-					rekeyed: 0,
-					skipped: 1,
-					total: 0,
-					verified: 0,
-				};
-			}
-		}
-
-		const backupMessage = backupRotation ?
-			" " + dbEncryption.databaseBackupRotationSummary(backupRotation) :
-			"";
-
-		output({
-			backupRotation,
-			backupPath: databaseStatus.encryptedLikely ? backupPath : "",
-			fileName: databaseStatus.encryptedLikely ? backupFileName : "",
-			message: databaseStatus.encryptedLikely ?
-				"Database key rotated. Encrypted safety backup created: " + backupFileName + "." + backupMessage :
-				"Database key rotated. No database exists yet; first startup will create an encrypted database with the new key." + backupMessage,
-			ok: true,
-			status: dbEncryption.databaseFileStatus(databasePath),
-		});
-	} catch (error) {
-		if (databaseRekeyed && fs.existsSync(backupPath)) {
-			try {
-				fs.copyFileSync(backupPath, databasePath);
-				removeDatabaseSidecars(databasePath);
-			} catch {
-				// The thrown error below still explains the original failure.
-			}
-		}
-		fs.writeFileSync(envPath, originalEnv, "utf8");
-		if (keyFilePath && originalKeyFile !== null) {
-			fs.writeFileSync(keyFilePath, originalKeyFile, "utf8");
-		}
-		throw error;
-	}
-})().catch(error => {
-	output({
-		error: error.message || String(error),
-		ok: false,
-	});
-});
-`;
-	}
-
 	async rotateDatabaseKey({ rotateBackups = false } = {}) {
 		const backupFileName = `database-pre-key-rotation-${fileTimestamp()}-${Date.now()}.sqlite`;
 		const protection = await this.getDatabaseProtectionState();
@@ -7467,46 +6029,8 @@ async function verifyRuntimeOpen(newKey, keyFilePath) {
 	}
 
 	databaseBackupRotationScript() {
-		return `
-const path = require("node:path");
-
-function output(payload) {
-	process.stdout.write(JSON.stringify(payload));
-}
-
-try {
-	const dbEncryption = require("./database/dbEncryption.js");
-	const backupDir = path.resolve("manager", "backups", "database");
-	const keyInfo = dbEncryption.readDatabaseKeyFromEnvFile(path.resolve(".env"), process.env, process.cwd());
-	const currentKey = String(keyInfo.key || "").trim();
-
-	if (!currentKey) {
-		throw new Error("No database key is configured.");
+		return loadScriptAsset("database-backup-rotation.js", {});
 	}
-
-	const backupRotation = dbEncryption.rotateDatabaseBackups({
-		backupDir,
-		includePlaintext: true,
-		newKey: currentKey,
-		oldKey: currentKey,
-		root: process.cwd(),
-		source: "backup-rotation",
-	});
-
-	output({
-		backupRotation,
-		message: dbEncryption.databaseBackupRotationSummary(backupRotation),
-		ok: backupRotation.ok !== false,
-	});
-} catch (error) {
-	output({
-		error: error.message || String(error),
-		ok: false,
-	});
-}
-`;
-	}
-
 	async rotateDatabaseBackups() {
 		const protection = await this.getDatabaseProtectionState();
 
@@ -8151,116 +6675,8 @@ process.stdin.on("end", () => {
 	}
 
 	databaseTransferTransformScript() {
-		// Transfer adapts a temporary database copy to the destination key. The
-		// source and destination installs keep their own configured keys.
-		return `
-const fs = require("node:fs");
-const path = require("node:path");
-
-function output(payload) {
-	process.stdout.write(JSON.stringify(payload));
-}
-
-const chunks = [];
-process.stdin.on("data", chunk => chunks.push(chunk));
-process.stdin.on("end", () => {
-	try {
-		const request = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-		const dbEncryption = require("./database/dbEncryption.js");
-		const sourcePath = path.resolve(String(request.sourcePath || ""));
-		const targetPath = path.resolve(String(request.targetPath || ""));
-		const sourceKey = String(request.sourceKey || "").trim();
-		const destinationKey = String(request.destinationKey || "").trim();
-		const sourceLabel = String(request.sourceLabel || "source");
-		const destinationLabel = String(request.destinationLabel || "destination");
-
-		if (!sourcePath || !fs.existsSync(sourcePath)) {
-			throw new Error("Transfer source database file does not exist.");
-		}
-
-		if (!targetPath) {
-			throw new Error("Transfer target database file was not provided.");
-		}
-
-		fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-
-		if (fs.existsSync(targetPath)) {
-			fs.rmSync(targetPath, { force: true });
-		}
-
-		const before = dbEncryption.databaseFileStatus(sourcePath);
-		let transform = "copied";
-
-		if (before.status === "plaintext") {
-			if (destinationKey) {
-				dbEncryption.convertPlainDatabaseToEncrypted({
-					key: destinationKey,
-					root: process.cwd(),
-					sourcePath,
-					targetPath,
-				});
-				transform = "encrypted";
-			} else {
-				fs.copyFileSync(sourcePath, targetPath);
-				transform = "copied-plaintext";
-			}
-		} else if (before.encryptedLikely) {
-			if (!sourceKey) {
-				throw new Error(sourceLabel + " database is encrypted, but the " + sourceLabel + " database key is not available.");
-			}
-
-			if (!destinationKey) {
-				throw new Error(destinationLabel + " database key is not available.");
-			}
-
-			fs.copyFileSync(sourcePath, targetPath);
-
-			if (sourceKey === destinationKey) {
-				dbEncryption.verifyEncryptedDatabaseFile({
-					dbPath: targetPath,
-					key: destinationKey,
-					root: process.cwd(),
-				});
-				transform = "verified";
-			} else {
-				dbEncryption.rekeyEncryptedDatabase({
-					dbPath: targetPath,
-					newKey: destinationKey,
-					oldKey: sourceKey,
-					root: process.cwd(),
-				});
-				transform = "rekeyed";
-			}
-		} else {
-			throw new Error("Transfer source database is not a recognizable Hachi database.");
-		}
-
-		if (destinationKey) {
-			dbEncryption.verifyEncryptedDatabaseFile({
-				dbPath: targetPath,
-				key: destinationKey,
-				root: process.cwd(),
-			});
-		}
-
-		const after = dbEncryption.databaseFileStatus(targetPath);
-		output({
-			after,
-			before,
-			bytes: fs.statSync(targetPath).size,
-			ok: true,
-			transform,
-		});
-	} catch (error) {
-		output({
-			error: error.message || String(error),
-			ok: false,
-		});
+		return loadScriptAsset("database-transfer-transform.js", {});
 	}
-});
-`;
-	}
-
 	async prepareDatabaseBytesForTransfer({
 		destinationKey,
 		destinationLabel,
@@ -9554,141 +7970,15 @@ process.stdout.write(JSON.stringify(payload));
 	}
 
 	remoteRuntimeArchiveScript(databaseFields = { keyFile: "HACHI_DB_KEY_FILE" }) {
-		return `
-const fs = require("node:fs");
-const path = require("node:path");
-const os = require("node:os");
-const crypto = require("node:crypto");
-const databaseFields = ${JSON.stringify(databaseFields)};
-const excludedDirectories = new Set(${JSON.stringify([...RUNTIME_ARCHIVE_EXCLUDED_DIRECTORIES])});
-const excludedFiles = new Set(${JSON.stringify([...RUNTIME_ARCHIVE_EXCLUDED_FILES])});
-function normalizeArchivePath(value) {
-	return String(value || "").replace(/\\\\/g, "/").replace(/^\\/+/, "");
-}
-function parseDotEnvContent(content) {
-	const values = {};
-	for (const line of String(content || "").split(/\\r?\\n/)) {
-		const trimmed = line.trim();
-		if (!trimmed || trimmed.startsWith("#")) {
-			continue;
-		}
-		const equalsIndex = trimmed.indexOf("=");
-		if (equalsIndex === -1) {
-			continue;
-		}
-		let value = trimmed.slice(equalsIndex + 1).trim();
-		if (value.startsWith('"') && value.endsWith('"')) {
-			try {
-				value = JSON.parse(value);
-			} catch {
-				value = value.slice(1, -1);
-			}
-		} else if (value.startsWith("'") && value.endsWith("'")) {
-			value = value.slice(1, -1);
-		}
-		values[trimmed.slice(0, equalsIndex).trim()] = value;
+		return loadScriptAsset("remote-runtime-archive.js", databaseFields);
 	}
-	return values;
-}
-function resolveRemotePath(value) {
-	const text = String(value || "").trim();
-	if (!text) {
-		return "";
-	}
-	if (text === "~") {
-		return os.homedir();
-	}
-	if (text.startsWith("~/")) {
-		return path.join(os.homedir(), text.slice(2));
-	}
-	return path.isAbsolute(text) ? text : path.resolve(process.cwd(), text);
-}
-function isInsideRoot(filePath) {
-	const relative = path.relative(process.cwd(), filePath);
-	return relative && !relative.startsWith("..") && !path.isAbsolute(relative);
-}
-function isSensitiveRuntimeArchivePath(relativePath) {
-	const normalized = normalizeArchivePath(relativePath).toLowerCase();
-	return normalized === ".env" ||
-		normalized.endsWith(".key") ||
-		normalized.includes("/keys/") ||
-		normalized.startsWith("database/") ||
-		normalized.startsWith("manager/backups/database/");
-}
-function sha256Buffer(buffer) {
-	const hash = crypto.createHash("sha256");
-	hash.update(buffer);
-	return hash.digest("hex");
-}
-const files = [];
-const warnings = [];
-function addFile(filePath, restoreKind, restorePath) {
-	try {
-		const content = fs.readFileSync(filePath);
-		files.push({
-			bytes: content.length,
-			content: content.toString("base64"),
-			restoreKind,
-			restorePath: restorePath ? normalizeArchivePath(restorePath) : "",
-			sensitive: restoreKind !== "project" || isSensitiveRuntimeArchivePath(restorePath),
-			sha256: sha256Buffer(content),
-			sourcePath: filePath,
-		});
-	} catch (error) {
-		warnings.push(\`Skipped \${filePath}: \${error.message || error}\`);
-	}
-}
-function visit(directory) {
-	for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-		if (entry.isDirectory()) {
-			if (!excludedDirectories.has(entry.name.toLowerCase())) {
-				visit(path.join(directory, entry.name));
-			}
-			continue;
-		}
-		if (!entry.isFile() || excludedFiles.has(entry.name)) {
-			continue;
-		}
-		const fullPath = path.join(directory, entry.name);
-		addFile(fullPath, "project", path.relative(process.cwd(), fullPath));
-	}
-}
-function addExternalKey(env, field, restoreKind) {
-	const keyPath = resolveRemotePath(env[field]);
-	if (!keyPath || !fs.existsSync(keyPath) || isInsideRoot(keyPath)) {
-		return;
-	}
-	addFile(keyPath, restoreKind, "");
-}
-visit(process.cwd());
-const env = parseDotEnvContent(fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "");
-addExternalKey(env, databaseFields.keyFile, "database-key");
-addExternalKey(env, "HACHI_SECRETS_KEY_FILE", "secrets-key");
-process.stdout.write(JSON.stringify({
-	files,
-	ok: true,
-	path: process.cwd(),
-	warnings,
-}));
-`;
-	}
-
 	async collectRemoteRuntimeArchiveEntries() {
 		return this.collectRemoteFleetRuntimeArchiveEntries(this.getNativeHachiContext("remote"));
 	}
 
 	remoteSecretsKeyArchiveScript() {
-		return [
-			"const fs=require('node:fs'),path=require('node:path');",
-			"const secrets=require('./config/secretEncryption.js');",
-			"const configured=JSON.parse(process.argv[1]);",
-			"const filePath=secrets.resolveKeyFilePath(configured,process.cwd());",
-			"const content=fs.readFileSync(filePath);",
-			"if(!content.toString('utf8').trim())throw new Error('Configured secrets key file is empty');",
-			"process.stdout.write(JSON.stringify({filePath,content:content.toString('base64')}));",
-		].join("");
+		return loadScriptAsset("remote-secrets-key-archive.js", {});
 	}
-
 	async collectRemoteFleetRuntimeArchiveEntries(context) {
 		const transferId = crypto.randomUUID();
 		const remoteArchive = `/tmp/hachigen-runtime-${transferId}.tar.gz`;
@@ -10072,20 +8362,8 @@ process.stdout.write(JSON.stringify({
 	}
 
 	remoteRuntimeTransferRollbackScript() {
-		/* eslint-disable max-len -- Embedded rollback script is kept contiguous for SSH execution. */
-		const script = [
-			"const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');",
-			"const resolve=p=>p.startsWith('~/')?path.join(os.homedir(),p.slice(2)):path.resolve(p),backup=resolve(process.argv[1]),manifest=JSON.parse(fs.readFileSync(path.join(backup,'manifest.json'),'utf8')),failed=path.join(backup,'failed-incoming');",
-			"const move=(a,b)=>{fs.mkdirSync(path.dirname(b),{recursive:true});try{fs.renameSync(a,b)}catch(e){if(e.code!=='EXDEV')throw e;fs.copyFileSync(a,b);const h=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');if(h(a)!==h(b))throw new Error('Rollback checksum failed: '+a);fs.rmSync(a,{force:true})}};",
-			"const key=resolve(process.argv[2]);if(fs.existsSync(key))move(key,path.join(failed,'keys',path.basename(key)));",
-			"const inside=p=>{const rel=path.relative(process.cwd(),p);return rel&&rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel)?rel:''};",
-			"for(const target of [...(manifest.installed||[])].reverse()){if(fs.existsSync(target)){const rel=inside(target);move(target,path.join(failed,rel?'project':'keys',rel||path.basename(target)))}}",
-			"for(const item of [...manifest.moved].reverse()){if(fs.existsSync(item.backup))move(item.backup,item.target)}",
-		].join("");
-		/* eslint-enable max-len */
-		return script;
+		return loadScriptAsset("remote-runtime-transfer-rollback.js", {});
 	}
-
 	async rollbackRemoteRuntimeTransfer(destination, backupDir) {
 		const incomingKeyPath = this.transferKeyPath(destination);
 		const command = `cd ${quoteRemotePath(destination.deployment.installPath)} && node -e ${quotePosix(this.remoteRuntimeTransferRollbackScript())} ${quotePosix(backupDir)} ${quotePosix(incomingKeyPath)}`;
@@ -10271,17 +8549,65 @@ process.stdout.write(JSON.stringify({
 		};
 	}
 
-	backupExistingRuntimeRestoreTarget(targetPath, backupPath, copied, seen) {
+	backupExistingRuntimeRestoreTarget(targetPath, backupPath, copied, seen, operations = null) {
 		const resolvedTarget = path.resolve(targetPath);
 
-		if (seen.has(resolvedTarget) || !fileExists(resolvedTarget)) {
+		if (seen.has(resolvedTarget)) {
 			return;
 		}
 
 		seen.add(resolvedTarget);
+		const existed = fileExists(resolvedTarget);
+		const wasFile = existed && fs.statSync(resolvedTarget).isFile();
+		operations?.push({
+			backupPath: wasFile ? backupPath : "",
+			existed,
+			targetPath: resolvedTarget,
+			wasFile,
+		});
+
+		if (!wasFile) {
+			return;
+		}
+
 		ensureDir(path.dirname(backupPath));
 		fs.copyFileSync(resolvedTarget, backupPath);
 		copied.push(backupPath);
+	}
+
+	rollbackRuntimeArchiveRestore(operations = []) {
+		const failures = [];
+		let restored = 0;
+
+		for (const operation of [...operations].reverse()) {
+			try {
+				if (!operation.existed) {
+					if (fileExists(operation.targetPath)) {
+						fs.rmSync(operation.targetPath, { force: true });
+					}
+					restored += 1;
+					continue;
+				}
+
+				if (!operation.wasFile) {
+					// A pre-existing directory or special file caused the restore to
+					// fail before it was replaced, so rollback must leave it untouched.
+					restored += 1;
+					continue;
+				}
+
+				if (!fileExists(operation.backupPath)) {
+					throw new Error(`Missing runtime restore backup for ${path.basename(operation.targetPath)}.`);
+				}
+				ensureDir(path.dirname(operation.targetPath));
+				fs.copyFileSync(operation.backupPath, operation.targetPath);
+				restored += 1;
+			} catch (error) {
+				failures.push(readableCause(error));
+			}
+		}
+
+		return { failures, restored };
 	}
 
 	runtimeArchiveRestoreTarget(entry) {
@@ -10325,6 +8651,7 @@ process.stdout.write(JSON.stringify({
 		const backupDir = path.join(root, "manager", "backups", `runtime-restore-${timestampFolderName()}`);
 		const copiedBackups = [];
 		const backupSeen = new Set();
+		const restoreOperations = [];
 		const restoredPaths = new Set();
 		const envUpdates = {};
 
@@ -10332,70 +8659,82 @@ process.stdout.write(JSON.stringify({
 			ensureDir(root);
 		}
 
-		for (const entry of manifest.entries) {
-			const content = entries.get(entry.archivePath);
-			const restoreTarget = this.runtimeArchiveRestoreTarget(entry);
-			const backupRelativePath = entry.restoreKind === "project" ?
-				path.join("project", ...entry.restorePath.split("/")) :
-				path.join("keys", `${entry.restoreKind}-${path.basename(restoreTarget.targetPath)}`);
-
-			this.backupExistingRuntimeRestoreTarget(
-				restoreTarget.targetPath,
-				path.join(backupDir, backupRelativePath),
-				copiedBackups,
-				backupSeen,
-			);
-
-			ensureDir(path.dirname(restoreTarget.targetPath));
-			fs.writeFileSync(restoreTarget.targetPath, content);
-
-			if (entry.restoreKind !== "project") {
-				try {
-					fs.chmodSync(path.dirname(restoreTarget.targetPath), 0o700);
-					fs.chmodSync(restoreTarget.targetPath, 0o600);
-				} catch {
-					// Windows ACLs may not map cleanly to POSIX modes.
-				}
-			}
-
-			Object.assign(envUpdates, restoreTarget.envUpdates);
-
-			if (entry.restoreKind === "project") {
-				restoredPaths.add(entry.restorePath);
-			}
-		}
-
-		const envPath = path.join(root, ".env");
-
-		if (Object.keys(envUpdates).length && fileExists(envPath)) {
-			this.backupExistingRuntimeRestoreTarget(
-				envPath,
-				path.join(backupDir, "project", ".env"),
-				copiedBackups,
-				backupSeen,
-			);
-			fs.writeFileSync(envPath, updateDotEnvContent(fs.readFileSync(envPath, "utf8"), envUpdates), "utf8");
-		}
-
-		if (restoredPaths.has("database/database.sqlite")) {
-			for (const sidecar of ["database/database.sqlite-wal", "database/database.sqlite-shm", "database/database.sqlite-journal"]) {
-				if (restoredPaths.has(sidecar)) {
-					continue;
-				}
-
-				const sidecarPath = path.join(root, ...sidecar.split("/"));
+		try {
+			for (const entry of manifest.entries) {
+				const content = entries.get(entry.archivePath);
+				const restoreTarget = this.runtimeArchiveRestoreTarget(entry);
+				const backupRelativePath = entry.restoreKind === "project" ?
+					path.join("project", ...entry.restorePath.split("/")) :
+					path.join("keys", `${entry.restoreKind}-${path.basename(restoreTarget.targetPath)}`);
 
 				this.backupExistingRuntimeRestoreTarget(
-					sidecarPath,
-					path.join(backupDir, "project", ...sidecar.split("/")),
+					restoreTarget.targetPath,
+					path.join(backupDir, backupRelativePath),
 					copiedBackups,
 					backupSeen,
+					restoreOperations,
 				);
 
-				if (fileExists(sidecarPath)) {
-					fs.rmSync(sidecarPath, { force: true });
+				ensureDir(path.dirname(restoreTarget.targetPath));
+				fs.writeFileSync(restoreTarget.targetPath, content);
+
+				if (entry.restoreKind !== "project") {
+					try {
+						fs.chmodSync(path.dirname(restoreTarget.targetPath), 0o700);
+						fs.chmodSync(restoreTarget.targetPath, 0o600);
+					} catch {
+						// Windows ACLs may not map cleanly to POSIX modes.
+					}
+				}
+
+				Object.assign(envUpdates, restoreTarget.envUpdates);
+
+				if (entry.restoreKind === "project") {
+					restoredPaths.add(entry.restorePath);
 				}
 			}
+
+			const envPath = path.join(root, ".env");
+
+			if (Object.keys(envUpdates).length && fileExists(envPath)) {
+				this.backupExistingRuntimeRestoreTarget(
+					envPath,
+					path.join(backupDir, "project", ".env"),
+					copiedBackups,
+					backupSeen,
+					restoreOperations,
+				);
+				fs.writeFileSync(envPath, updateDotEnvContent(fs.readFileSync(envPath, "utf8"), envUpdates), "utf8");
+			}
+
+			if (restoredPaths.has("database/database.sqlite")) {
+				for (const sidecar of ["database/database.sqlite-wal", "database/database.sqlite-shm", "database/database.sqlite-journal"]) {
+					if (restoredPaths.has(sidecar)) {
+						continue;
+					}
+
+					const sidecarPath = path.join(root, ...sidecar.split("/"));
+
+					this.backupExistingRuntimeRestoreTarget(
+						sidecarPath,
+						path.join(backupDir, "project", ...sidecar.split("/")),
+						copiedBackups,
+						backupSeen,
+						restoreOperations,
+					);
+
+					if (fileExists(sidecarPath)) {
+						fs.rmSync(sidecarPath, { force: true });
+					}
+				}
+			}
+		} catch (error) {
+			const rollback = this.rollbackRuntimeArchiveRestore(restoreOperations);
+			const rollbackMessage = rollback.failures.length ?
+				`Automatic rollback was incomplete: ${rollback.failures.join("; ")}.` :
+				"Partially restored files were rolled back.";
+			const backupMessage = copiedBackups.length ? ` Safety backup: ${displayPath(backupDir, root)}.` : "";
+			throw errorWithContext(`Runtime archive restore failed. ${rollbackMessage}${backupMessage}`, error);
 		}
 
 		this.log(`Runtime archive restored from ${displayPath(resolvedArchivePath)}.`);
@@ -11398,9 +9737,31 @@ process.stdin.on("end", () => {
 		return backup;
 	}
 
+	async rollbackNativeUpdate(previousCommit) {
+		if (!previousCommit) {
+			throw new Error("The previous Git commit was not available for update rollback.");
+		}
+
+		// Local changes are stashed before an update, so a hard reset is limited
+		// to the fast-forwarded commit and any package-manager changes it caused.
+		await this.runGit(["reset", "--hard", previousCommit], {
+			timeoutMs: 300000,
+		});
+
+		if (this.getRuntimeTarget() === "remote") {
+			await this.runRemoteHachiCommand("npm install", {
+				log: true,
+				timeoutMs: 900000,
+			});
+		} else {
+			await this.ensureNpmDependencies();
+		}
+	}
+
 	async applyUpdate() {
-		// Apply an available update by fast-forwarding to the update target. It never
-		// hard-resets; local work is stashed first and runtime files are backed up.
+		// Apply an available update by fast-forwarding to the update target. Local
+		// work is stashed first, and a failed post-merge step rolls back to the
+		// captured commit instead of leaving a partially installed update.
 		if (!this.updateState.available) {
 			await this.checkUpdates();
 		}
@@ -11419,12 +9780,16 @@ process.stdin.on("end", () => {
 		const backup = await this.backupBeforeUpdate();
 		this.log(`Backed up ${this.getRuntimeTarget()} config before update: ${backup.backupDir}`);
 		this.log(`Applying ${this.getRuntimeTarget()} update from ${UPDATE_TARGET}...`);
-		await this.runGit(["merge", "--ff-only", UPDATE_TARGET], {
-			timeoutMs: 300000,
-		});
+		const previousCommit = (await this.runGit(["rev-parse", "HEAD"])).stdout.trim();
+		let merged = false;
 
 		// New bot code may have new package dependencies.
 		try {
+			await this.runGit(["merge", "--ff-only", UPDATE_TARGET], {
+				timeoutMs: 300000,
+			});
+			merged = true;
+
 			if (this.getRuntimeTarget() === "remote") {
 				this.log("Remote: installing npm dependencies after update...");
 				await this.runRemoteHachiCommand("npm install", {
@@ -11435,7 +9800,22 @@ process.stdin.on("end", () => {
 				await this.ensureNpmDependencies();
 			}
 		} catch (error) {
-			throw errorWithContext(`${this.getRuntimeTarget() === "remote" ? "Remote" : "Local"} update failed while installing npm dependencies after the Git merge`, error);
+			const targetLabel = this.getRuntimeTarget() === "remote" ? "Remote" : "Local";
+			if (merged) {
+				try {
+					await this.rollbackNativeUpdate(previousCommit);
+				} catch (rollbackError) {
+					throw errorWithContext(
+						`${targetLabel} update failed, and automatic rollback also failed (${readableCause(rollbackError)})`,
+						error,
+					);
+				}
+				throw errorWithContext(
+					`${targetLabel} update failed after the Git merge. Commit ${previousCommit.slice(0, 12)} was restored and its dependencies were reinstalled`,
+					error,
+				);
+			}
+			throw errorWithContext(`${targetLabel} update failed before the Git merge`, error);
 		}
 
 		const refreshedState = await this.checkUpdates();
@@ -11776,6 +10156,8 @@ process.stdin.on("end", () => {
 		};
 	}
 }
+
+installMutationSerialization(HachiManager);
 
 module.exports = {
 	HachiManager,

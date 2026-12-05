@@ -2,6 +2,24 @@
 
 Notable changes to HachiGen are documented here.
 
+## v1.4.0 - 2026-12-04
+
+- Stage both database workers outside `app.asar` for local Fleet production/testing viewers and snapshot backups, fixing packaged Paldeck database access. Added execution coverage for both generic SQLite and approved bot adapters.
+- Stream database-worker requests asynchronously to avoid `EAGAIN` on non-blocking Windows SSH input.
+- Made runtime archive replacement transactional by restoring every file already touched when a later entry fails.
+- Restored the pre-update Git commit and reinstalled its dependencies when a native Hachi update fails after the fast-forward merge.
+- Replaced JSON metadata and settings writes with temporary-file renames so interrupted writes cannot leave truncated state files.
+- Denied all unnecessary Electron session permissions and added a packaged Windows build and UI smoke job to pull-request CI.
+- Updated electron-builder, YAML, cross-spawn, minimatch, and tar, and refreshed the lockfile so the full dependency audit is clean.
+- Stopped tracking generated root installer executables; installers remain release artifacts and local build outputs.
+- Split the renderer into icon, UI-helper, and shared-modal modules. Extracted filesystem, SSH helper, and runtime-archive logic from the coordinator and documented the resulting architecture.
+- Serialized all asynchronous mutating manager operations through a reentrant queue so updates, backups, restores, encryption, and runtime transfers cannot overlap. Added runtime-checked contracts for backup and update state.
+- Moved nine large local/remote Node scripts out of template strings and into standalone script assets covered by syntax and execution tests.
+- Terminated complete child-process trees on command timeout, including Windows `taskkill /T /F` handling and POSIX process groups.
+- Split database and testing action routing out of the renderer controller and expanded packaged UI smoke coverage with real confirmation, modal, success, and error workflows.
+- Added Node/npm engine metadata and failure diagnostics for Windows CI. Release builds support optional Windows Authenticode signing with free GitHub build-provenance attestations as the default integrity path.
+- Applied the current patched Electron ASAR, Glob, and Minimatch override chain after a newly published audit advisory, and verified the Windows package build.
+
 ## v1.3.0 - 2026-11-09
 
 - Made database backups and runtime exports copy SQLite under a read transaction, rejecting unsafe journal modes and excluding live sidecars. Database restore, transfer, encryption, key rotation, and runtime archive replacement now require a verified PM2 stop; legacy Hachi transfers resolve the exact installation for PM2 control and backup ownership.

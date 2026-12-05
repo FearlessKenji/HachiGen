@@ -783,6 +783,13 @@ function createWindow() {
 		},
 	});
 
+	// HachiGen does not need camera, geolocation, notifications, or other web
+	// permissions. Deny both checks so future renderer content cannot prompt.
+	mainWindow.webContents.session.setPermissionCheckHandler(() => false);
+	mainWindow.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => {
+		callback(false);
+	});
+
 	if (windowState?.maximized) {
 		mainWindow.maximize();
 	}
