@@ -74,7 +74,7 @@ async function openDatabase(root, dbPath) {
 		if (error.code !== "MODULE_NOT_FOUND" || !error.message.includes("'sqlite3'")) {
 			throw error;
 		}
-		throw new Error("Generic database viewing and snapshots require Node.js 22.13 or newer, or a SQLite driver installed by this bot.");
+		throw new Error("Generic database viewing and snapshots require Node.js 22.13 or newer, or a SQLite driver installed by this bot.", { cause: error });
 	}
 	const database = await new Promise((resolve, reject) => {
 		const connection = new sqlite3.Database(dbPath, sqlite3.OPEN_READONLY, error =>

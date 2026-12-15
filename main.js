@@ -18,6 +18,7 @@ const {
 	shell,
 } = require("electron");
 const { HachiManager } = require("./src/manager.js");
+const { createSecretCopier } = require("./src/secret-clipboard.js");
 const managerPackage = require("./package.json");
 
 const HELP_LINKS = {
@@ -34,7 +35,9 @@ const ALLOWED_GITHUB_REPOSITORIES = new Set(["/FearlessKenji/Hachi", "/FearlessK
 // connects window button clicks to backend manager actions.
 let mainWindow;
 let manager;
-let clipboardClearTimer = null;
+const copySecret = createSecretCopier(clipboard, () => {
+	manager?.event("error", "Could not clear the copied secret. Check your clipboard and clear it manually.");
+});
 let windowStateSaveTimer = null;
 const UI_SMOKE_MODE = process.env.HACHIGEN_UI_SMOKE === "1";
 const UI_SMOKE_USER_DATA = process.env.HACHIGEN_UI_SMOKE_USER_DATA || "";
@@ -76,22 +79,6 @@ function sendMenuAction(action, details = {}) {
 			action,
 			...details,
 		});
-	}
-}
-
-function scheduleClipboardClear(secret, ttlMs) {
-	if (clipboardClearTimer) {
-		clearTimeout(clipboardClearTimer);
-	}
-
-	clipboardClearTimer = setTimeout(() => {
-		if (clipboard.readText() === secret) {
-			clipboard.clear();
-		}
-	}, ttlMs);
-
-	if (typeof clipboardClearTimer.unref === "function") {
-		clipboardClearTimer.unref();
 	}
 }
 
@@ -206,7 +193,7 @@ async function copyDiagnosticInfo(deploymentId = "") {
 			`PM2: ${overview.health?.runtime?.status || "unknown"}`,
 			`Database: ${overview.security?.database?.status || "unknown"}`,
 		].join("\n");
-		clipboard.writeText(lines);
+		await clipboard.writeText(lines);
 		manager.log(`Diagnostic info copied for ${overview.deployment?.name || deploymentId}.`, { area: "fleet", deploymentId });
 		return { ok: true, message: "Diagnostic info copied to clipboard." };
 	}
@@ -223,7 +210,7 @@ async function copyDiagnosticInfo(deploymentId = "") {
 		`Crash count: ${diagnostics?.recovery?.crashCount ?? "unknown"}`,
 	].join("\n");
 
-	clipboard.writeText(lines);
+	await clipboard.writeText(lines);
 	manager?.log("Diagnostic info copied to clipboard.");
 	return { ok: true, message: "Diagnostic info copied to clipboard." };
 }
@@ -743,7 +730,7 @@ function buildApplicationMenu() {
 				},
 				{
 					label: "Copy Diagnostic Info",
-					click: () => copyDiagnosticInfo(),
+					click: () => copyDiagnosticInfo().catch(error => showMenuActionError("Copy Diagnostic Info", error)),
 				},
 				{
 					label: "Export Diagnostics Bundle",
@@ -933,10 +920,9 @@ function registerIpc() {
 	ipcMain.handle("manager:get-fleet-deployment-overview", (_event, deploymentId) => manager.getFleetDeploymentOverview(deploymentId));
 	ipcMain.handle("manager:get-fleet-deployment-configuration", (_event, deploymentId) => manager.getFleetDeploymentConfiguration(deploymentId));
 	ipcMain.handle("manager:save-fleet-deployment-configuration", (_event, deploymentId, values) => manager.saveFleetDeploymentConfiguration(deploymentId, values));
-	ipcMain.handle("manager:copy-fleet-configuration-secret", (_event, deploymentId, relativePath, key) => {
+	ipcMain.handle("manager:copy-fleet-configuration-secret", async (_event, deploymentId, relativePath, key) => {
 		const secret = manager.readFleetConfigurationSecretForCopy(deploymentId, relativePath, key);
-		clipboard.writeText(secret.value);
-		scheduleClipboardClear(secret.value, secret.ttlMs);
+		await copySecret(secret);
 		manager.log(`Sensitive configuration field ${secret.field} copied for ${Math.round(secret.ttlMs / 1000)} seconds.`, { area: "fleet", deploymentId });
 		return { field: secret.field, message: `${secret.field} copied. Clipboard clears in ${Math.round(secret.ttlMs / 1000)} seconds if unchanged.`, ok: true, ttlMs: secret.ttlMs };
 	});
@@ -971,10 +957,9 @@ function registerIpc() {
 	ipcMain.handle("manager:start-testing-bot", (_event, deploymentId, profileId) => manager.startTestingBot(deploymentId, profileId));
 	ipcMain.handle("manager:stop-testing-bot", (_event, deploymentId) => manager.stopTestingBot(deploymentId));
 	ipcMain.handle("manager:reset-testing-commands", (_event, deploymentId, profileId) => manager.resetTestingCommands(deploymentId, profileId));
-	ipcMain.handle("manager:copy-testing-secret", (_event, profileId, field) => {
+	ipcMain.handle("manager:copy-testing-secret", async (_event, profileId, field) => {
 		const secret = manager.readTestingSecretForCopy(profileId, field);
-		clipboard.writeText(secret.value);
-		scheduleClipboardClear(secret.value, secret.ttlMs);
+		await copySecret(secret);
 		manager.log(`Testing identity ${secret.profileId}: ${secret.field} copied to clipboard for ${Math.round(secret.ttlMs / 1000)} seconds.`, { area: "testing", profileId: secret.profileId });
 		return { field: secret.field, message: `${secret.field} copied. Clipboard clears in ${Math.round(secret.ttlMs / 1000)} seconds if unchanged.`, ok: true, ttlMs: secret.ttlMs };
 	});
@@ -1031,8 +1016,7 @@ function registerIpc() {
 	ipcMain.handle("manager:copy-env-secret", async (_event, field) => {
 		const secret = await manager.readEnvSecretForCopy(field);
 
-		clipboard.writeText(secret.value);
-		scheduleClipboardClear(secret.value, secret.ttlMs);
+		await copySecret(secret);
 		manager.log(`Secret protection: ${secret.field} copied to clipboard. Clipboard will be cleared in ${Math.round(secret.ttlMs / 1000)} seconds if unchanged.`);
 
 		return {

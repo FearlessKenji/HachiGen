@@ -182,7 +182,7 @@ function validatePackageMetadata() {
 	assert(rootPackage?.version === pkg.version, "package-lock root package version does not match package.json.");
 	assert(pkg.author?.name === "FearlessKenji", "package.json author should identify the HachiGen publisher.");
 	assert(pkg.license === "MIT", "package.json should declare the repository license.");
-	assert(pkg.engines?.node === ">=22.5.0", "package.json should declare the Node version required by node:sqlite.");
+	assert(pkg.engines?.node === "^22.13.0 || >=24", "package.json should declare the Node versions supported by Electron and ESLint.");
 	assert(pkg.packageManager === "npm@10.9.2", "package.json should pin the npm package manager version.");
 	assert(pkg.scripts?.check === "node scripts/checkSyntax.js", "package.json should validate all JavaScript with the syntax scanner.");
 	assert(pkg.scripts?.lint === "eslint . --config config/eslint.config.js", "package.json is missing the lint script.");
@@ -725,6 +725,54 @@ function validateRendererAndMenuWiring() {
 	assert(typeof HachiManager.prototype.checkVersionUpdates === "function", "HachiManager is missing checkVersionUpdates().");
 	assert(typeof HachiManager.prototype.checkHachiGenUpdates === "function", "HachiManager is missing checkHachiGenUpdates().");
 	assert(typeof HachiManager.prototype.downloadHachiGenUpdate === "function", "HachiManager is missing downloadHachiGenUpdate().");
+}
+
+async function validateSecretClipboard() {
+	const { createSecretCopier } = requireFresh("src", "secret-clipboard.js");
+	// Exercise Electron's promise-based API without touching the user's clipboard.
+	let text = "";
+	let pending;
+	let clearFailed = false;
+	const clipboard = {
+		clear() { text = ""; },
+		readText: async () => text,
+		async writeText(value) { text = value; },
+	};
+	const timers = {
+		clearTimeout(timer) {
+			assert(timer === pending, "Only the previous clipboard timer should be canceled.");
+			pending = undefined;
+		},
+		setTimeout(expire, delay) {
+			pending = { expire, delay, unref: () => undefined };
+			return pending;
+		},
+	};
+	const copy = createSecretCopier(clipboard, () => {
+		clearFailed = true;
+	}, timers);
+	const secret = { value: "test-secret", ttlMs: 60000 };
+	await copy(secret);
+	assert(text === secret.value && pending.delay === secret.ttlMs, "The copy should honor the secret's lifetime.");
+	text = "other text";
+	await pending.expire();
+	assert(text === "other text", "Expiry must preserve newer clipboard text.");
+
+	await copy(secret);
+	const readText = clipboard.readText;
+	clipboard.readText = async () => {
+		await copy(secret);
+		return text;
+	};
+	await pending.expire();
+	assert(text === secret.value, "An old read must not clear a fresh copy of the same secret.");
+	clipboard.readText = readText;
+	clipboard.writeText = async () => {
+		throw new Error("Clipboard busy");
+	};
+	await require("node:assert/strict").rejects(copy(secret), /Clipboard busy/u);
+	await pending.expire();
+	assert(text === "" && !clearFailed, "A failed write must preserve the previous secret's expiry.");
 }
 
 function validateIpcSurface() {
@@ -2562,6 +2610,7 @@ async function main() {
 	await test("standalone repository wiring is correct", validateStandaloneWiring);
 	await test("renderer, menu, and self-update wiring is correct", validateRendererAndMenuWiring);
 	await test("IPC surface is fully wired", validateIpcSurface);
+	await test("secret clipboard expiry respects asynchronous copies", validateSecretClipboard);
 	await test("self-update reports missing assets without IPC failure", validateSelfUpdateUnavailableState);
 	await test("self-update uses running package version before saved release tag", validateSelfUpdateUsesRunningVersion);
 	await test("diagnostics bundle is created and redacted", validateDiagnosticsBundle);

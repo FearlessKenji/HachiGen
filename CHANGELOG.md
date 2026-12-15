@@ -2,6 +2,11 @@
 
 Notable changes to HachiGen are documented here.
 
+## Unreleased
+
+- Updated Electron to 45.7.0 and ESLint to 10.17.0, refreshed the Glob, Minimatch and Tar overrides, and aligned the development Node.js range with the toolchain. Preserved error causes and removed redundant assignments flagged by ESLint 10.
+- Migrated diagnostic and secret copies to Electron's asynchronous clipboard API. Added smoke coverage for expiry, overlapping copies and failed writes.
+
 ## v1.4.0 - 2026-12-04
 
 - Stage both database workers outside `app.asar` for local Fleet production/testing viewers and snapshot backups, fixing packaged Paldeck database access. Added execution coverage for both generic SQLite and approved bot adapters.
