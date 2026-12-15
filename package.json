@@ -11,7 +11,7 @@
   "main": "main.js",
   "type": "commonjs",
   "engines": {
-    "node": ">=22.5.0"
+    "node": "^22.13.0 || >=24"
   },
   "packageManager": "npm@10.9.2",
   "scripts": {
@@ -26,10 +26,10 @@
     "smoke:packaged-ui": "node scripts/packagedUiSmoke.js"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.4",
-    "electron": "^42.4.1",
-    "electron-builder": "^26.18.0",
-    "eslint": "^9.39.4"
+    "@eslint/js": "^10.0.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.1",
+    "eslint": "^10.17.0"
   },
   "build": {
     "appId": "com.hachi.hachigen",
@@ -106,10 +106,10 @@
   "overrides": {
     "@electron/asar": "4.3.4",
     "app-builder-lib": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.13"
     },
-    "glob": "14.0.6",
-    "minimatch": "11.0.10",
-    "tar": "8.1.2"
+    "glob": "14.0.9",
+    "minimatch": "11.0.13",
+    "tar": "8.1.9"
   }
 }

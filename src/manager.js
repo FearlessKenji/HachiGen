@@ -1793,7 +1793,7 @@ class HachiManager {
 				}
 			}
 			if (rollbackError) {
-				throw new Error(`Backup rename failed: ${error.message}. Rollback also failed: ${rollbackError.message}`);
+				throw new Error(`Backup rename failed: ${error.message}. Rollback also failed: ${rollbackError.message}`, { cause: error });
 			}
 			this.event("error", `Managed backup names were left unchanged: ${error.message}`, { area: "fleet-backup" });
 		}
@@ -2868,7 +2868,7 @@ class HachiManager {
 		if (!originMatches && options.fetch) {
 			throw new Error(`Repository origin mismatch. Expected ${context.definition.repository?.url || "a declared URL"}, found ${redactUrlCredentials(originUrl) || "none"}.`);
 		}
-		let currentVersion = "";
+		let currentVersion;
 		if (context.server.connection.type === "ssh") {
 			const currentPackage = await this.runFleetRemoteCommand(
 				context.server,
@@ -2879,17 +2879,15 @@ class HachiManager {
 		} else {
 			currentVersion = readJson(path.join(context.deployment.installPath, "package.json"), {}).version || "";
 		}
-		let behind = null;
-		let availableVersion = "";
 		if (options.fetch) {
 			await this.runFleetGit(context, ["fetch", "origin", targetBranch], { timeoutMs: 300000 });
 		}
 		// Recompute from the fetched tracking ref on every redraw. Previously the
 		// post-check overview discarded the result and immediately showed Current.
 		const count = await this.runFleetGit(context, ["rev-list", "--count", `HEAD..origin/${targetBranch}`], { allowFailure: true, log: false });
-		behind = count.code === 0 ? Number.parseInt(count.stdout.trim(), 10) || 0 : null;
+		const behind = count.code === 0 ? Number.parseInt(count.stdout.trim(), 10) || 0 : null;
 		const availablePackage = await this.runFleetGit(context, ["show", `origin/${targetBranch}:package.json`], { allowFailure: true, log: false });
-		availableVersion = availablePackage.code === 0 ? parseJsonText(availablePackage.stdout, {}).version || "" : "";
+		const availableVersion = availablePackage.code === 0 ? parseJsonText(availablePackage.stdout, {}).version || "" : "";
 		return {
 			checkedAt: new Date().toISOString(),
 			deploymentId,
@@ -2970,7 +2968,7 @@ class HachiManager {
 			}
 			this.log(`Fleet update rollback finished for ${context.deployment.name}.`, { area: "fleet-update", deploymentId, rollback });
 			const summary = rollback.map(step => `${step.label}: ${step.ok ? "ok" : `failed (${step.detail})`}`).join("; ");
-			throw new Error(`${error.message} Rollback results: ${summary || "no recovery steps were available"}.`);
+			throw new Error(`${error.message} Rollback results: ${summary || "no recovery steps were available"}.`, { cause: error });
 		}
 	}
 
@@ -3926,7 +3924,7 @@ class HachiManager {
 					await this.applyFleetDatabaseRuntimeKey(context, this.backupDatabaseRuntimeKey(recoveryRecord)).catch(() => null);
 				}
 			}
-			throw new Error(`${error.message} The pre-restore database backup was reapplied.`);
+			throw new Error(`${error.message} The pre-restore database backup was reapplied.`, { cause: error });
 		}
 		this.log(`Fleet database backup restored for ${context.deployment.name}.`, { area: "fleet-backup", backupId, deploymentId });
 		return {
@@ -3964,7 +3962,7 @@ class HachiManager {
 			return { ...audit, backupId: recovery.backupId, message: "Database encrypted and verified. Encrypted recovery backup retained." };
 		} catch (error) {
 			await this.restoreFleetDatabaseBackup(deploymentId, recovery.backupId);
-			throw new Error(`${error.message} Original database restored from encrypted recovery backup.`);
+			throw new Error(`${error.message} Original database restored from encrypted recovery backup.`, { cause: error });
 		}
 	}
 
@@ -5233,7 +5231,7 @@ class HachiManager {
 	getDatabaseBackups() {
 		return this.listFleetBackups("hachi").map(backup => {
 			const record = this.getFleetBackupVault().records[backup.backupId];
-			let content = Buffer.alloc(0);
+			let content;
 			try {
 				content = this.readFleetBackupContent(record);
 			} catch {
@@ -6279,7 +6277,7 @@ process.stdout.write(JSON.stringify({
 			timeoutMs: 300000,
 		});
 		const output = (result.stdout || "").trim();
-		let parsed = null;
+		let parsed;
 
 		try {
 			parsed = JSON.parse(output);
@@ -8187,7 +8185,7 @@ process.stdout.write(JSON.stringify(payload));
 			fs.copyFileSync(sourcePath, destinationPath);
 			if (sha256File(sourcePath) !== sha256File(destinationPath)) {
 				fs.rmSync(destinationPath, { force: true });
-				throw new Error(`Could not verify preserved transfer file ${sourcePath}.`);
+				throw new Error(`Could not verify preserved transfer file ${sourcePath}.`, { cause: error });
 			}
 			fs.rmSync(sourcePath, { force: true });
 		}
@@ -8992,7 +8990,7 @@ process.stdout.write(JSON.stringify(payload));
 		}
 
 		let configOk = false;
-		let configMessage = "Configuration was not checked.";
+		let configMessage;
 
 		try {
 			// Validation errors are not fatal here; they become a clear status
@@ -10128,7 +10126,7 @@ process.stdin.on("end", () => {
 		// Build the combined Logs tab payload: local Hachi logs, PM2 snapshot
 		// output, and HachiGen's in-memory operation log.
 		if (this.getRuntimeTarget() === "remote") {
-			let pm2 = "";
+			let pm2;
 
 			try {
 				pm2 = await this.readRemoteLogs();

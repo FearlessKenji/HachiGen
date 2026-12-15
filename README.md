@@ -49,7 +49,7 @@ GitHub/
   HachiGen/
 ```
 
-Development requires Node.js 22.5 or newer and npm 10.9.2, which match the package engine metadata.
+For development, use npm 10.9.2 with Node.js 22.x (22.13.0 or later in that series) or Node.js 24 or newer.
 
 Run from this repository:
 
