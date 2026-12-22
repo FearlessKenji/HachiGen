@@ -5,6 +5,7 @@ These notes are written for people running the HachiGen desktop manager. For the
 # Unreleased
 
 - Hardened log and diagnostics redaction so spaced JSON secret fields and `Authorization` (`Bearer`, `OAuth`, `Bot`) tokens are masked automatically.
+- Updated transitive packaging dependencies (`plist` and `semver`) to resolve newly reported security advisories.
 - Updated the desktop runtime. HachiGen now waits for the clipboard to confirm a copy before reporting success. Copying the same secret again restarts its timer.
 
 # v1.4.0 - 2026-12-04
