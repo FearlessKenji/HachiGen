@@ -48,11 +48,16 @@ function redactHachiGenLogText(text) {
 	const escapedFields = SECRET_FIELDS
 		.map(field => field.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
 		.join("|");
-	const assignmentPattern = new RegExp(`((?:${escapedFields})=)(?:"[^"]*"|'[^']*'|\\S+)`, "giu");
+	const assignmentPattern = new RegExp(`((?:${escapedFields})\\s*=\\s*)(?:"[^"]*"|'[^']*'|\\S+)`, "giu");
 
 	return String(text || "")
 		.replace(assignmentPattern, `$1${REDACTED}`)
-		.replace(/(client(?:ID|Id|id|Secret)|token|secret)(["':=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}]+)/giu, `$1$2${REDACTED}`);
+		.replace(/\b(Authorization\s*["']?\s*[:=]\s*["']?\s*(?:Bearer|OAuth|Bot)\s+)([^\s"',}]+)/giu, `$1${REDACTED}`)
+		.replace(/\b((?:Bearer|OAuth|Bot)\s+)([A-Za-z0-9._~+/-]{16,}=*)/gu, `$1${REDACTED}`)
+		.replace(
+			/("?(?:client(?:_?(?:id|secret))|access_token|refresh_token|bot_?token|token|secret)"?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)/giu,
+			`$1${REDACTED}`,
+		);
 }
 
 function safeStringify(value) {

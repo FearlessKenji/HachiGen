@@ -4,6 +4,8 @@ Notable changes to HachiGen are documented here.
 
 ## Unreleased
 
+- Hardened `redactHachiGenLogText` in `src/hachigenLogger.js` to redact spaced JSON secret fields and `Authorization` (`Bearer`/`OAuth`/`Bot`) tokens in alignment with Hachi.
+- Added transitive `plist` (`6.0.1`) and `semver` (`7.8.6`) overrides for `electron-builder` to resolve `npm audit` advisories (`GHSA-rwwr-mcmf-whxp` and `GHSA-rfgr-cjwv-66j6`).
 - Updated Electron to 45.7.0 and ESLint to 10.17.0, refreshed the Glob, Minimatch and Tar overrides, and aligned the development Node.js range with the toolchain. Preserved error causes and removed redundant assignments flagged by ESLint 10.
 - Migrated diagnostic and secret copies to Electron's asynchronous clipboard API. Added smoke coverage for expiry, overlapping copies and failed writes.
 
