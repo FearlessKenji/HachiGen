@@ -101,7 +101,6 @@
   },
   "homepage": "https://github.com/FearlessKenji/HachiGen#readme",
   "dependencies": {
-    "Hachi": "file:../Hachi",
     "yaml": "^2.9.1"
   },
   "overrides": {
